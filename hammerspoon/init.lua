@@ -10,12 +10,10 @@
 -- (System Settings → Privacy & Security → Accessibility).
 --
 -- Known limitations:
---   * Apps that disable their Accessibility API expose no AX window and
---     therefore cannot be focused by any window manager (e.g. Claude for
---     Desktop, bundle com.anthropic.claudefordesktop). This is an app-side
---     limitation, not a config bug. CLIs run inside a terminal focus fine.
---   * With "Displays have separate Spaces" enabled, windows on a non-active
---     Space may not be enumerated by hs.window.filter and so won't be picked.
+--   * Windows that an app does not expose through Accessibility cannot be
+--     selected by this config.
+--   * Only windows on currently visible Spaces are eligible. Focus memory
+--     must not switch Spaces when the pointer enters another monitor.
 -- ============================================
 
 -- ============================================
@@ -23,14 +21,15 @@
 -- ============================================
 local CONFIG = {
     debounceSeconds = 0.06,
+    focusRetrySeconds = 0.3,         -- Allow time for macOS to activate the requested window
+    maxFocusAttempts = 3,           -- Limit retries when no window can be focused
     pollInterval = 2.0,              -- Reduced to 2s for battery savings (was 1.0)
     debugConsole = false,            -- Set to true for troubleshooting
     showAlerts = false,
     maxScreenMemory = 5,             -- Limit focus memory to prevent unbounded growth
-    dragDebounceSeconds = 0.3,       -- Wait after drag before focusing
+    dragDebounceSeconds = 0.3,       -- Wait after cross-screen drag before focusing
     dragEndDetectSeconds = 0.1,      -- Settle time after mouse-up before treating drag as ended
-    clickCooldownSeconds = 0.4,      -- Ignore FFM briefly after mouse click
-    mouseMoveThreshold = 8,          -- Min pixels of motion before a move is processed (throttle)
+    clickCooldownSeconds = 0.4,      -- Defer FFM briefly after mouse click
     persistEnabled = true,           -- Remember on/off state across reloads (hs.settings)
 
     -- Alert durations (seconds)
@@ -48,7 +47,6 @@ local CONFIG = {
     },
 
     excludeApps = {
-        "System Preferences",        -- pre-Ventura name
         "Alfred",
         "Raycast",
         "Spotlight",
@@ -62,13 +60,16 @@ local SETTINGS_KEY = "ffm.enabled"
 -- ============================================
 -- IMPORTS (aliased for readability)
 -- ============================================
-local mouse    = hs.mouse
-local window   = hs.window
-local screen   = hs.screen
-local timer    = hs.timer
-local eventtap = hs.eventtap
-local alert    = hs.alert
-local hotkey   = hs.hotkey
+local mouse       = hs.mouse
+local window      = hs.window
+local screen      = hs.screen
+local timer       = hs.timer
+local eventtap    = hs.eventtap
+local alert       = hs.alert
+local hotkey      = hs.hotkey
+local caffeinate  = hs.caffeinate
+local application = hs.application
+local uielement   = hs.uielement
 
 -- Load IPC so the `hs` command-line tool can introspect this instance,
 -- e.g. `hs -c "hs.accessibilityState()"`. Wrapped in pcall so a missing
@@ -88,16 +89,25 @@ local state = {
     -- Restore persisted on/off state; default ON when nothing stored.
     enabled = (not CONFIG.persistEnabled) or (hs.settings.get(SETTINGS_KEY) ~= false),
     lastScreen = mouse.absolutePosition() and mouse.getCurrentScreen() or nil,
-    lastMousePos = nil,              -- For move throttling
+    lastScreenFrame = nil,           -- Cached {x1, y1, x2, y2} (1px inset) of lastScreen:fullFrame()
     focusTimer = nil,
     mouseWatcher = nil,
     pollTimer = nil,
     screenWatcher = nil,
-    windowFilter = nil,              -- Single filter instance (reused)
+    caffeinateWatcher = nil,         -- Watcher for display/system sleep & lock
+    appWatcher = nil,                -- Frontmost-app watcher (replaces hs.window.filter)
+    uiWatcher = nil,                 -- Single AX watcher on frontmost app
+    uiWatcherPid = nil,              -- PID currently observed by state.uiWatcher
+    appAttachTimer = nil,            -- Bounded retry timer when a newly launched app opens late
     lastFocusedWindow = {},          -- {[screenId] = window}
+    lastFocusedTime = {},            -- {[screenId] = monotonic seconds} for LRU eviction
     isDragging = false,              -- Track if currently dragging
+    displayAsleep = false,           -- Track display sleep
+    systemAsleep = false,            -- Track system sleep (handles DarkWake)
+    screenLocked = false,            -- Track screen lock independently of display wake
+    dragStartScreen = nil,           -- Screen where current button press/drag started
     dragEndTimer = nil,              -- Timer for drag end detection
-    lastClickTime = 0,               -- Track last click for cooldown
+    lastClickTime = -math.huge,       -- Monotonic time of last mouse press/release
 }
 
 -- ============================================
@@ -115,16 +125,88 @@ local function screensEqual(s1, s2)
     return s1:id() == s2:id()
 end
 
--- Safe application name for a window (application() can be nil)
+-- True when 2+ monitors are connected (monitor-only FFM is idle on 1 monitor)
+local function hasMultipleScreens()
+    if type(screen.allScreens) ~= "function" then return true end
+    local ok, screens = pcall(screen.allScreens)
+    return not ok or type(screens) ~= "table" or #screens > 1
+end
+
+local function isPausedForSleep()
+    return state.displayAsleep or state.systemAsleep or state.screenLocked
+end
+
+-- Update lastScreen and cache its 1px-inset fullFrame bounds for fast Lua checks
+local function updateLastScreen(sc)
+    state.lastScreen = sc
+    state.lastScreenFrame = nil
+    if sc then
+        local ok, f = pcall(function() return sc.fullFrame and sc:fullFrame() end)
+        if ok and f and f.x and f.y and f.w and f.h and f.w > 2 and f.h > 2 then
+            -- Inset by 1px so boundary pixels fall through to mouse.getCurrentScreen()
+            state.lastScreenFrame = {
+                x1 = f.x + 1,
+                y1 = f.y + 1,
+                x2 = f.x + f.w - 1,
+                y2 = f.y + f.h - 1,
+            }
+        end
+    end
+end
+
+-- Fast O(1) check whether a point is strictly inside a cached inset screen frame
+local function pointInScreenFrame(pt, f)
+    if not (pt and f) then return false end
+    local x, y = pt.x or pt[1], pt.y or pt[2]
+    if not (x and y) then return false end
+    return x > f.x1 and x < f.x2 and y > f.y1 and y < f.y2
+end
+
+-- Safe application name for a window (application() can be nil or throw AX error)
 local function appName(w)
     if not w then return "?" end
-    local app = w:application()
-    return (app and app:name()) or "?"
+    local ok, name = pcall(function()
+        local app = w:application()
+        return app and app:name()
+    end)
+    return (ok and name) or "?"
 end
+
+-- Transient system/utility apps ignored by default (replaces hs.window.filter's
+-- default exclusion list without creating global AX observers across all apps).
+local DEFAULT_TRANSIENT_APPS = {
+    ["loginwindow"] = true,
+    ["ScreenSaverEngine"] = true,
+    ["PressAndHold"] = true,
+    ["PopClip"] = true,
+    ["Isolator"] = true,
+    ["CheatSheet"] = true,
+    ["CornerClickBG"] = true,
+    ["Alfred 2"] = true,
+    ["Moom"] = true,
+    ["CursorSense Manager"] = true,
+    ["Music Manager"] = true,
+    ["Google Drive"] = true,
+    ["Dropbox"] = true,
+    ["1Password mini"] = true,
+    ["Colors for Hue"] = true,
+    ["MacID"] = true,
+    ["CrashPlan menu bar"] = true,
+    ["Flux"] = true,
+    ["Jettison"] = true,
+    ["Bartender"] = true,
+    ["SystemPal"] = true,
+    ["BetterSnapTool"] = true,
+    ["Grandview"] = true,
+    ["Radium"] = true,
+    ["MenuMetersApp"] = true,
+    ["DemoPro"] = true,
+}
 
 -- Check if app is in exclusion list
 local function isExcludedApp(name)
     if not name then return false end
+    if DEFAULT_TRANSIENT_APPS[name] then return true end
     for _, excluded in ipairs(CONFIG.excludeApps) do
         if name == excluded then return true end
     end
@@ -132,28 +214,24 @@ local function isExcludedApp(name)
 end
 
 -- Check if window is a valid focus candidate
-local function isCandidate(w)
+local function isCandidate(w, sc)
     if not w then return false end
-    if not w:isVisible() then return false end
-    if w:isMinimized() then return false end
-    if not w:isStandard() then return false end
-
-    -- Check application blacklist
-    local app = w:application()
-    if app and isExcludedApp(app:name()) then return false end
-
-    return true
+    -- A window can disappear between enumeration and any AX query.
+    local ok, valid = pcall(function()
+        if not w:id() then return false end
+        if not w:isVisible() or w:isMinimized() or not w:isStandard() then return false end
+        local app = w:application()
+        if not app or isExcludedApp(app:name()) then return false end
+        return not sc or screensEqual(w:screen(), sc)
+    end)
+    return ok and valid
 end
 
--- Validate that window still exists and is usable (prevents crashes)
-local function isValidWindow(w)
-    if not w then return false end
-
-    -- pcall prevents crash if window was destroyed
-    local success, _ = pcall(function() return w:id() end)
-    if not success then return false end
-
-    return isCandidate(w)
+-- Window userdata can change between enumerations; compare live IDs instead.
+local function windowId(w)
+    if not w then return nil end
+    local ok, id = pcall(function() return w:id() end)
+    return ok and id or nil
 end
 
 -- Point-in-rectangle collision detection
@@ -165,24 +243,36 @@ local function pointInRect(pt, rect)
     return x >= rx and x <= (rx + rw) and y >= ry and y <= (ry + rh)
 end
 
--- Remember window with memory cap to prevent unbounded growth
+local function nowSeconds()
+    return timer.absoluteTime() / 1000000000
+end
+
+-- Remember window with LRU memory cap to prevent unbounded growth
 local function rememberWindow(scId, win)
     state.lastFocusedWindow[scId] = win
+    state.lastFocusedTime[scId] = nowSeconds()
 
     -- Count entries
     local count = 0
     for _ in pairs(state.lastFocusedWindow) do count = count + 1 end
 
-    -- Clean up old screens if limit exceeded
+    -- Clean up least-recently-used screen if limit exceeded
     if count > CONFIG.maxScreenMemory then
-        -- Remove one old entry (simple cleanup)
+        local oldestKey, oldestTime = nil, math.huge
         for k in pairs(state.lastFocusedWindow) do
             if k ~= scId then  -- Don't remove what we just added
-                state.lastFocusedWindow[k] = nil
-                if CONFIG.debugConsole then
-                    log("Cleaned up focus memory for old screen: " .. k)
+                local t = state.lastFocusedTime[k] or -math.huge
+                if t < oldestTime then
+                    oldestTime = t
+                    oldestKey = k
                 end
-                break
+            end
+        end
+        if oldestKey ~= nil then
+            state.lastFocusedWindow[oldestKey] = nil
+            state.lastFocusedTime[oldestKey] = nil
+            if CONFIG.debugConsole then
+                log("Cleaned up focus memory for old screen: " .. tostring(oldestKey))
             end
         end
     end
@@ -192,21 +282,27 @@ end
 -- WINDOW MANAGEMENT
 -- ============================================
 
--- Get valid windows on screen (using cached window filter)
+-- Get current-Space candidates in actual front-to-back order.
+-- Returns (validWindows, enumeratedOk) so callers distinguish an empty screen from an AX error.
 local function getValidWindowsOnScreen(sc)
-    if not sc then return {} end
+    if not sc then return {}, false end
     local validWindows = {}
 
-    -- Use window filter if available, fallback to orderedWindows
-    local windows = state.windowFilter and state.windowFilter:getWindows() or window.orderedWindows()
+    -- Query orderedWindows() only when a focus change is about to happen,
+    -- returning current-Space windows in actual front-to-back order.
+    local ok, windows = pcall(window.orderedWindows)
+    if not ok then
+        if CONFIG.debugConsole then log("Window enumeration failed: " .. tostring(windows)) end
+        return validWindows, false
+    end
 
     for _, w in ipairs(windows) do
-        if isCandidate(w) and screensEqual(w:screen(), sc) then
+        if isCandidate(w, sc) then
             table.insert(validWindows, w)
         end
     end
 
-    return validWindows
+    return validWindows, true
 end
 
 -- Find topmost window under cursor on given screen
@@ -216,8 +312,8 @@ local function windowUnderPointOnScreen(pt, sc, candidates)
     local validWindows = candidates or getValidWindowsOnScreen(sc)
 
     for _, w in ipairs(validWindows) do
-        local f = w:frame()
-        if pointInRect(pt, f) then
+        local ok, f = pcall(function() return w:frame() end)
+        if ok and pointInRect(pt, f) then
             return w
         end
     end
@@ -225,182 +321,244 @@ local function windowUnderPointOnScreen(pt, sc, candidates)
     return nil
 end
 
--- Focus window on screen (with per-screen focus memory and fullscreen protection)
-local function focusWindowOnScreen(sc, prioritizeCursor)
-    if not sc then
-        if CONFIG.debugConsole then
-            log("focusWindowOnScreen: no screen")
-        end
-        return false
-    end
-
-    -- Don't steal focus from fullscreen windows
-    local currentWin = window.focusedWindow()
-    if currentWin and currentWin:isFullScreen() and screensEqual(currentWin:screen(), sc) then
-        if CONFIG.debugConsole then
-            log("Skipping focus - fullscreen window is active on this screen")
-        end
-        return false
-    end
-
-    local scId = screenId(sc)
-    local pt = mouse.absolutePosition()
-
-    -- Compute candidate list once and reuse across the priority checks below.
-    local validWindows = getValidWindowsOnScreen(sc)
-
-    -- PRIORITY 1: If prioritizing cursor (e.g., after drag), focus window under cursor first
-    if prioritizeCursor then
-        local w = windowUnderPointOnScreen(pt, sc, validWindows)
-        if w then
-            if CONFIG.debugConsole then
-                log(string.format("Focusing dragged window under cursor: %s (%s)",
-                    tostring(w:title()), appName(w)))
-            end
-            if CONFIG.showAlerts then
-                alert.show("🎯 " .. appName(w), CONFIG.alertShort)
-            end
-            -- Raise window first to preserve z-order, then focus
-            w:raise()
-            w:focus()
-            rememberWindow(scId, w)
-            return true
-        end
-    end
-
-    -- PRIORITY 2: Try to restore last focused window on this screen
-    local lastWin = state.lastFocusedWindow[scId]
-    if lastWin and isValidWindow(lastWin) and screensEqual(lastWin:screen(), sc) then
-        if CONFIG.debugConsole then
-            log(string.format("Restoring last focused window: %s (%s)",
-                tostring(lastWin:title()), appName(lastWin)))
-        end
-        if CONFIG.showAlerts then
-            alert.show("↻ " .. appName(lastWin), CONFIG.alertShort)
-        end
-        -- Raise window first to preserve z-order, then focus
-        lastWin:raise()
-        lastWin:focus()
-        return true
-    elseif lastWin then
-        -- Clean up stale reference
-        state.lastFocusedWindow[scId] = nil
-        if CONFIG.debugConsole then
-            log("Cleared stale window reference for screen " .. scId)
-        end
-    end
-
-    -- PRIORITY 3: Find window under cursor
-    local w = windowUnderPointOnScreen(pt, sc, validWindows)
-    if w then
-        if CONFIG.debugConsole then
-            log(string.format("Focusing window under cursor: %s (%s)",
-                tostring(w:title()), appName(w)))
-        end
-        if CONFIG.showAlerts then
-            alert.show(appName(w), CONFIG.alertShort)
-        end
-        -- Raise window first to preserve z-order, then focus
-        w:raise()
-        w:focus()
-        rememberWindow(scId, w)
-        return true
-    end
-
-    -- PRIORITY 4: Fallback to first visible window
-    if #validWindows > 0 then
-        local w2 = validWindows[1]
-        if CONFIG.debugConsole then
-            log(string.format("Fallback focus: %s (%s)",
-                tostring(w2:title()), appName(w2)))
-        end
-        if CONFIG.showAlerts then
-            alert.show(appName(w2), CONFIG.alertShort)
-        end
-        -- Raise window first to preserve z-order, then focus
-        w2:raise()
-        w2:focus()
-        rememberWindow(scId, w2)
-        return true
-    end
-
-    if CONFIG.debugConsole then
-        log("No candidate window found on screen " .. scId)
+local function mouseButtonsDown()
+    for _, pressed in pairs(eventtap.checkMouseButtons()) do
+        if pressed then return true end
     end
     return false
 end
 
--- Debounced focus with timer
-local function scheduleFocus(sc, prioritizeCursor)
-    if state.focusTimer then
-        state.focusTimer:stop()
-    end
-
-    state.focusTimer = timer.doAfter(CONFIG.debounceSeconds, function()
-        if state.enabled then
-            focusWindowOnScreen(sc, prioritizeCursor)
-        end
-        state.focusTimer = nil
-    end)
+local function canFocus(sc, prioritizeCursor)
+    return state.enabled and not isPausedForSleep() and not state.isDragging and not mouseButtonsDown()
+        and screensEqual(sc, mouse.getCurrentScreen())
+        and (prioritizeCursor or nowSeconds() - state.lastClickTime >= CONFIG.clickCooldownSeconds)
 end
 
--- Handle plain mouse-move screen change (respects click cooldown)
-local function handleScreenChange(cur, source)
-    -- Skip if recent click (user is intentionally clicking)
-    local now = timer.secondsSinceEpoch()
-    if (now - state.lastClickTime) < CONFIG.clickCooldownSeconds then
-        if CONFIG.debugConsole then
-            log("Skipping FFM - click cooldown active")
+-- Request focus in priority order. The timer separately confirms activation.
+local function focusWindowOnScreen(sc, prioritizeCursor, failedIds)
+    -- Don't steal focus from fullscreen windows or active excluded overlays on this screen.
+    local scId = screenId(sc)
+    local okCurrent, skipReason, currentWin = pcall(function()
+        local focused = window.focusedWindow()
+        if not focused or not screensEqual(focused:screen(), sc) then
+            return nil
         end
+        local app = focused:application()
+        if app and isExcludedApp(app:name()) then
+            return "excluded"
+        end
+        local fsOk, isFs = pcall(function() return focused:isFullScreen() end)
+        if fsOk and isFs then
+            return "fullscreen"
+        end
+        return nil, focused
+    end)
+    if okCurrent and skipReason then
+        if CONFIG.debugConsole then
+            log("Skipping focus - " .. skipReason .. " window is active on this screen")
+        end
+        return nil, true -- A protected window needs no retry.
+    end
+
+    -- Compute candidate list once and reuse across all checks below.
+    local validWindows, enumeratedOk = getValidWindowsOnScreen(sc)
+    if enumeratedOk and #validWindows == 0 then
+        if CONFIG.debugConsole then
+            log("Skipping focus - no eligible windows on screen " .. scId)
+        end
+        return nil, true
+    end
+    local currentWinId = (not prioritizeCursor) and okCurrent and windowId(currentWin) or nil
+    local rememberedId = windowId(state.lastFocusedWindow[scId])
+    local remembered
+    for _, candidate in ipairs(validWindows) do
+        local cid = windowId(candidate)
+        if currentWinId and cid == currentWinId then
+            rememberWindow(scId, candidate)
+            if CONFIG.debugConsole then
+                log("Skipping focus - " .. appName(candidate) .. " is already focused on screen " .. scId)
+            end
+            return nil, true
+        end
+        if not remembered and rememberedId and cid == rememberedId then
+            remembered = candidate
+        end
+    end
+    local underCursor = windowUnderPointOnScreen(mouse.absolutePosition(), sc, validWindows)
+    if state.lastFocusedWindow[scId] and not rememberedId then
+        state.lastFocusedWindow[scId] = nil
+        state.lastFocusedTime[scId] = nil
+    end
+
+    local ordered, previouslyFailed, seen = {}, {}, {}
+    local function addCandidate(w)
+        local id = windowId(w)
+        if not id or seen[id] then return end
+        seen[id] = true
+        local list = failedIds[id] and previouslyFailed or ordered
+        list[#list + 1] = { window = w, id = id }
+    end
+    if prioritizeCursor then addCandidate(underCursor) end
+    addCandidate(remembered)
+    addCandidate(underCursor)
+    for _, w in ipairs(validWindows) do addCandidate(w) end
+    for _, candidate in ipairs(previouslyFailed) do ordered[#ordered + 1] = candidate end
+
+    for _, candidate in ipairs(ordered) do
+        if not canFocus(sc, prioritizeCursor) then return nil, true end
+        local w = candidate.window
+        if isCandidate(w, sc) then
+            local ok, requested = pcall(function()
+                -- AX queries can block while the pointer or buttons change.
+                if not canFocus(sc, prioritizeCursor) then return false end
+                w:raise()
+                if not canFocus(sc, prioritizeCursor) then return false end
+                w:focus()
+                return true
+            end)
+            if ok and requested then return candidate end
+        end
+    end
+
+    if CONFIG.debugConsole then
+        log("No focus request could be made on screen " .. scId)
+    end
+end
+
+local function confirmFocus(sc, candidate)
+    local ok, focused = pcall(window.focusedWindow)
+    if not ok or windowId(focused) ~= candidate.id then return false end
+    rememberWindow(screenId(sc), candidate.window)
+    if CONFIG.debugConsole or CONFIG.showAlerts then
+        local nameOk, name = pcall(appName, candidate.window)
+        if nameOk then
+            if CONFIG.debugConsole then log("Focused " .. name .. " on screen " .. screenId(sc)) end
+            if CONFIG.showAlerts then alert.show(name, CONFIG.alertShort) end
+        end
+    end
+    return true
+end
+
+local function cancelFocus()
+    if state.focusTimer then
+        state.focusTimer:stop()
+        state.focusTimer = nil
+    end
+end
+
+local function cancelDragEnd()
+    if state.dragEndTimer then
+        state.dragEndTimer:stop()
+        state.dragEndTimer = nil
+    end
+end
+
+-- Recheck interaction state when the timer fires, not only when it is queued.
+local function scheduleFocus(sc, prioritizeCursor, delay)
+    cancelFocus()
+    if not state.enabled or not sc then return end
+
+    local attempts, failedIds, requested = 0, {}, nil
+    local function attemptFocus()
+        state.focusTimer = nil
+        if not canFocus(sc, prioritizeCursor) then return end
+        if requested then
+            if confirmFocus(sc, requested) then return end
+            failedIds[requested.id] = true
+        end
+        if attempts >= CONFIG.maxFocusAttempts then return end
+
+        attempts = attempts + 1
+        local ok, candidate, stop = pcall(focusWindowOnScreen, sc, prioritizeCursor, failedIds)
+        if not ok then log("FFM focus failed: " .. tostring(candidate)) end
+        if stop then return end
+        requested = ok and candidate or nil
+        if requested and confirmFocus(sc, requested) then return end
+        if requested or attempts < CONFIG.maxFocusAttempts then
+            state.focusTimer = timer.doAfter(CONFIG.focusRetrySeconds, attemptFocus)
+        end
+    end
+    state.focusTimer = timer.doAfter(delay or CONFIG.debounceSeconds, attemptFocus)
+end
+
+-- Snapshot the currently focused window if it belongs to `sc`, in case
+-- app/UI focus watchers missed or delayed the focus event before leaving that screen.
+local function rememberScreenFocus(sc)
+    if not sc then return end
+    local ok, focused = pcall(window.focusedWindow)
+    if ok and focused and isCandidate(focused, sc) then
+        rememberWindow(screenId(sc), focused)
+    end
+end
+
+-- Handle plain mouse-move screen change (defers focus if click cooldown is active)
+local function handleScreenChange(cur, source)
+    if not state.enabled or state.isDragging or mouseButtonsDown() then return end
+    state.dragStartScreen = nil
+    if not cur or screensEqual(cur, state.lastScreen) then return end
+
+    local prevScreen = state.lastScreen
+    rememberScreenFocus(prevScreen)
+    updateLastScreen(cur)
+    local elapsed = nowSeconds() - state.lastClickTime
+    if elapsed < CONFIG.clickCooldownSeconds then
+        local remaining = CONFIG.clickCooldownSeconds - elapsed
+        if CONFIG.debugConsole then
+            log(string.format("Screen change during click cooldown (%s): %s -> %s (deferring %.2fs)",
+                source, screenId(prevScreen), screenId(cur), remaining))
+        end
+        -- Add a small margin so timer jitter or float rounding doesn't trip clickCooldownSeconds in canFocus.
+        scheduleFocus(cur, false, math.max(CONFIG.debounceSeconds, remaining + 0.005))
         return
     end
 
-    if cur and not screensEqual(cur, state.lastScreen) then
-        if CONFIG.debugConsole then
-            log(string.format("Screen change detected (%s): %s -> %s",
-                source, screenId(state.lastScreen), screenId(cur)))
-        end
-        state.lastScreen = cur
-        scheduleFocus(cur, false)
+    if CONFIG.debugConsole then
+        log(string.format("Screen change detected (%s): %s -> %s",
+            source, screenId(prevScreen), screenId(cur)))
     end
+    scheduleFocus(cur, false)
 end
 
 -- Handle drag movement: always flag dragging, defer focus to drag end.
 -- Not subject to the click cooldown, because a drag legitimately starts
 -- with a mouse-down (so its lastClickTime would otherwise swallow it).
 local function handleDrag(cur)
-    state.isDragging = true
+    cancelFocus()
+    cancelDragEnd()
+    if not state.isDragging then
+        state.isDragging = true
+        if not state.dragStartScreen then
+            state.dragStartScreen = state.lastScreen or cur
+        end
+    end
     if cur and not screensEqual(cur, state.lastScreen) then
+        rememberScreenFocus(state.lastScreen)
         if CONFIG.debugConsole then
             log(string.format("Drag screen change: %s -> %s",
                 screenId(state.lastScreen), screenId(cur)))
         end
-        state.lastScreen = cur
+        updateLastScreen(cur)
     end
 end
 
--- Handle drag end
+-- Handle drag end: only focus under cursor if the drag actually crossed monitors
 local function onDragEnd()
-    if state.isDragging then
-        if CONFIG.debugConsole then
-            log("Drag ended, focusing window under cursor")
-        end
-
+    if state.enabled and state.isDragging and not mouseButtonsDown() then
+        local startScreen = state.dragStartScreen
         state.isDragging = false
+        state.dragStartScreen = nil
         local cur = mouse.getCurrentScreen()
+        updateLastScreen(cur)
 
-        -- Use longer debounce for drag to let window settle
-        if state.focusTimer then
-            state.focusTimer:stop()
-        end
-
-        state.focusTimer = timer.doAfter(CONFIG.dragDebounceSeconds, function()
-            if state.enabled then
-                -- Prioritize cursor (the dragged window)
-                focusWindowOnScreen(cur, true)
+        if cur and startScreen and not screensEqual(cur, startScreen) then
+            if CONFIG.debugConsole then
+                log("Cross-screen drag ended, focusing window under cursor")
             end
-            state.focusTimer = nil
-        end)
+            -- Use longer debounce for drag to let window settle
+            scheduleFocus(cur, true, CONFIG.dragDebounceSeconds)
+        elseif CONFIG.debugConsole then
+            log("Same-screen drag ended, skipping FFM")
+        end
     end
 end
 
@@ -408,56 +566,90 @@ end
 -- EVENT WATCHERS
 -- ============================================
 
+local syncActiveState
+
 -- Create mouse movement watcher
 local function createMouseWatcher()
     local types = eventtap.event.types
-    local moveThresholdSq = CONFIG.mouseMoveThreshold * CONFIG.mouseMoveThreshold
 
     return eventtap.new({
         types.mouseMoved,
-        types.leftMouseDown,  -- Track clicks for cooldown
+        types.leftMouseDown,  -- Track all buttons for cooldown/cancellation
+        types.rightMouseDown,
+        types.otherMouseDown,
         types.leftMouseDragged,
         types.rightMouseDragged,
+        types.otherMouseDragged,
         types.leftMouseUp,
-        types.rightMouseUp
+        types.rightMouseUp,
+        types.otherMouseUp
     }, function(e)
         if not state.enabled then return false end
 
         local eventType = e:getType()
 
-        -- Track click time for cooldown
-        if eventType == types.leftMouseDown then
-            state.lastClickTime = timer.secondsSinceEpoch()
+        -- Track click time and origin screen
+        if eventType == types.leftMouseDown or
+           eventType == types.rightMouseDown or
+           eventType == types.otherMouseDown then
+            cancelFocus()
+            cancelDragEnd()
+            state.isDragging = false
+            local cur = mouse.getCurrentScreen()
+            state.dragStartScreen = cur
+            state.lastClickTime = nowSeconds()
+            updateLastScreen(cur)
             return false  -- Don't block the click
 
         -- Detect drag events
         elseif eventType == types.leftMouseDragged or
-               eventType == types.rightMouseDragged then
+               eventType == types.rightMouseDragged or
+               eventType == types.otherMouseDragged then
+            if state.isDragging and not state.focusTimer and not state.dragEndTimer and state.lastScreenFrame then
+                local pos = (e.location and e:location()) or mouse.absolutePosition()
+                if pointInScreenFrame(pos, state.lastScreenFrame) then
+                    return false
+                end
+            end
             handleDrag(mouse.getCurrentScreen())
 
         -- Detect drag end
         elseif eventType == types.leftMouseUp or
-               eventType == types.rightMouseUp then
-            if state.dragEndTimer then
-                state.dragEndTimer:stop()
+               eventType == types.rightMouseUp or
+               eventType == types.otherMouseUp then
+            -- The tap can see a release even when it missed the press.
+            cancelFocus()
+            cancelDragEnd()
+            state.lastClickTime = nowSeconds()
+            local cur = mouse.getCurrentScreen()
+            updateLastScreen(cur)
+            if state.isDragging then
+                if cur and state.dragStartScreen and not screensEqual(cur, state.dragStartScreen) then
+                    state.dragEndTimer = timer.doAfter(CONFIG.dragEndDetectSeconds, function()
+                        state.dragEndTimer = nil
+                        onDragEnd()
+                    end)
+                elseif not mouseButtonsDown() then
+                    state.isDragging = false
+                    state.dragStartScreen = nil
+                end
+            elseif not mouseButtonsDown() then
+                state.dragStartScreen = nil
             end
-            state.dragEndTimer = timer.doAfter(CONFIG.dragEndDetectSeconds, function()
-                onDragEnd()
-                state.dragEndTimer = nil
-            end)
 
-        -- Normal mouse movement (throttled to reduce CPU/battery)
+        -- Monitor-only movement check: O(1) bounds test skips getCurrentScreen() inside lastScreen
         else
-            local pos = mouse.absolutePosition()
-            if state.lastMousePos then
-                local dx = pos.x - state.lastMousePos.x
-                local dy = pos.y - state.lastMousePos.y
-                if (dx * dx + dy * dy) < moveThresholdSq then
-                    return false  -- Movement too small; skip the expensive work
+            local f = state.lastScreenFrame
+            if f then
+                local pos = (e.location and e:location()) or mouse.absolutePosition()
+                if pointInScreenFrame(pos, f) then
+                    return false
                 end
             end
-            state.lastMousePos = pos
-            handleScreenChange(mouse.getCurrentScreen(), "event")
+            local cur = mouse.getCurrentScreen()
+            if cur and not screensEqual(cur, state.lastScreen) then
+                handleScreenChange(cur, "event")
+            end
         end
 
         return false
@@ -468,7 +660,19 @@ end
 local function createPollTimer()
     return timer.new(CONFIG.pollInterval, function()
         if not state.enabled then return end
-        if state.isDragging then return end  -- Skip during drag
+        -- Recover if macOS silently disabled the event tap after sleep or timeout.
+        if state.mouseWatcher and not state.mouseWatcher:isEnabled() then
+            state.mouseWatcher:start()
+        end
+        if mouseButtonsDown() then return end
+        if state.isDragging then
+            -- Recover if the event tap missed mouse-up (e.g. during sleep).
+            if not state.dragEndTimer then onDragEnd() end
+            return
+        end
+        if state.lastScreenFrame and pointInScreenFrame(mouse.absolutePosition(), state.lastScreenFrame) then
+            return
+        end
         local cur = mouse.getCurrentScreen()
         handleScreenChange(cur, "poll")
     end)
@@ -477,32 +681,201 @@ end
 -- Create screen configuration watcher
 local function createScreenWatcher()
     return screen.watcher.new(function()
+        if not state.enabled then return end
         if CONFIG.debugConsole then
             log("Screen configuration changed (wake/sleep/connect/disconnect)")
         end
-        state.lastScreen = mouse.getCurrentScreen()
-        if state.lastScreen then
+        if not syncActiveState() then return end
+        if not isPausedForSleep() and hasMultipleScreens()
+            and state.lastScreen and not state.isDragging and not mouseButtonsDown() then
             scheduleFocus(state.lastScreen, false)
         end
     end)
 end
 
--- Subscribe to window focus events (reuses windowFilter)
-local function subscribeToWindowFocus()
-    if state.windowFilter then
-        state.windowFilter:subscribe(window.filter.windowFocused, function(win)
-            if not win then return end
-            local sc = win:screen()
-            if sc then
-                local scId = screenId(sc)
-                rememberWindow(scId, win)
-                if CONFIG.debugConsole then
-                    log(string.format("Tracked focus: %s on screen %s",
-                        appName(win), scId))
+-- Pause active watchers when displays sleep, system sleeps, or screen locks
+local function createCaffeinateWatcher()
+    if not (caffeinate and caffeinate.watcher) then return nil end
+    local cw = caffeinate.watcher
+    return cw.new(function(event)
+        if not state.enabled then return end
+        if event == cw.screensDidSleep then
+            state.displayAsleep = true
+        elseif event == cw.systemWillSleep then
+            state.systemAsleep = true
+        elseif event == cw.screensDidLock then
+            state.screenLocked = true
+        elseif event == cw.screensDidWake then
+            state.displayAsleep = false
+            state.systemAsleep = false
+        elseif event == cw.systemDidWake then
+            state.systemAsleep = false
+        elseif event == cw.screensDidUnlock then
+            state.screenLocked = false
+            state.displayAsleep = false
+            state.systemAsleep = false
+        else
+            return
+        end
+        if CONFIG.debugConsole then
+            log(string.format("FFM power event (%s); paused = %s",
+                tostring(event), tostring(isPausedForSleep())))
+        end
+        syncActiveState()
+    end)
+end
+
+-- Track focus memory without hs.window.filter (avoids global AX observers
+-- and wfilter missing-registration warnings across background apps).
+local function cancelAppAttach()
+    if state.appAttachTimer then
+        state.appAttachTimer:stop()
+        state.appAttachTimer = nil
+    end
+end
+
+local function recordFocusedWindow(win, sourceLabel)
+    if not isCandidate(win) then return false end
+    local ok, sc = pcall(function() return win:screen() end)
+    if ok and sc then
+        local scId = screenId(sc)
+        rememberWindow(scId, win)
+        cancelAppAttach()
+        if CONFIG.debugConsole then
+            log(string.format("Tracked focus (%s): %s on screen %s",
+                sourceLabel or "event", appName(win), scId))
+        end
+        return true
+    end
+    return false
+end
+
+local function stopUiWatcher()
+    cancelAppAttach()
+    if state.uiWatcher then
+        pcall(function() state.uiWatcher:stop() end)
+        state.uiWatcher = nil
+    end
+    state.uiWatcherPid = nil
+end
+
+local COLD_LAUNCH_RETRY_DELAYS = { 0.25, 0.5, 1.0 }
+
+-- Attach a single AX window observer to the frontmost app only.
+local function attachAppFocusWatcher(app, snapshot, launchRetry)
+    if not (state.enabled and not isPausedForSleep() and hasMultipleScreens()) then
+        stopUiWatcher()
+        return
+    end
+    if not app then
+        stopUiWatcher()
+        return
+    end
+
+    local okPid, pid = pcall(function() return app:pid() end)
+    if not okPid or not pid then
+        stopUiWatcher()
+        return
+    end
+
+    local okName, name = pcall(function() return app:name() end)
+    if okName and isExcludedApp(name) then
+        stopUiWatcher()
+        return
+    end
+
+    cancelAppAttach()
+
+    -- Snapshot focusedWindow() on live activation/launch, not retroactively on resume.
+    local capturedFocus = false
+    if snapshot ~= false then
+        local okWin, focused = pcall(function() return app:focusedWindow() end)
+        if okWin and focused then
+            capturedFocus = recordFocusedWindow(focused, "app")
+        end
+    end
+
+    if not (state.uiWatcher and state.uiWatcherPid == pid) then
+        stopUiWatcher()
+
+        local okCreate, watcher = pcall(function()
+            return app:newWatcher(function(element, event)
+                if not (state.enabled and not isPausedForSleep()) then return end
+                if event == uielement.watcher.focusedWindowChanged then
+                    local target = element
+                    if not windowId(target) then
+                        local okCur, curWin = pcall(function() return app:focusedWindow() end)
+                        target = okCur and curWin or nil
+                    end
+                    recordFocusedWindow(target, "ax")
+                elseif event == uielement.watcher.windowCreated then
+                    local okCur, curWin = pcall(function() return app:focusedWindow() end)
+                    if okCur and curWin then
+                        recordFocusedWindow(curWin, "ax-created")
+                    elseif windowId(element) then
+                        recordFocusedWindow(element, "ax-created")
+                    end
                 end
+            end)
+        end)
+
+        if okCreate and watcher then
+            local okStart = pcall(function()
+                watcher:start({
+                    uielement.watcher.focusedWindowChanged,
+                    uielement.watcher.windowCreated,
+                })
+            end)
+            if okStart then
+                state.uiWatcher = watcher
+                state.uiWatcherPid = pid
+            else
+                pcall(function() watcher:stop() end)
+            end
+        end
+    end
+
+    -- Apps launched from the Dock can activate before creating their window or AX tree.
+    local attempt = (launchRetry or 0) + 1
+    local retryDelay = COLD_LAUNCH_RETRY_DELAYS[attempt]
+    if snapshot ~= false and not capturedFocus and retryDelay then
+        state.appAttachTimer = timer.doAfter(retryDelay, function()
+            state.appAttachTimer = nil
+            if not (state.enabled and not isPausedForSleep() and hasMultipleScreens()) then return end
+            local okFront, frontApp = pcall(application.frontmostApplication)
+            local okFrontPid, frontPid = pcall(function() return frontApp and frontApp:pid() end)
+            if okFront and okFrontPid and frontPid == pid then
+                attachAppFocusWatcher(frontApp, true, attempt)
             end
         end)
     end
+end
+
+-- Create frontmost-application watcher (lightweight replacement for window.filter)
+local function createAppWatcher()
+    return application.watcher.new(function(_, eventType, app)
+        if not (state.enabled and not isPausedForSleep() and hasMultipleScreens()) then
+            return
+        end
+
+        if eventType == application.watcher.activated then
+            attachAppFocusWatcher(app, true)
+        elseif eventType == application.watcher.launched then
+            local okFront, frontApp = pcall(application.frontmostApplication)
+            local okPid, pid = pcall(function() return app and app:pid() end)
+            local okFrontPid, frontPid = pcall(function() return frontApp and frontApp:pid() end)
+            if okFront and okPid and okFrontPid and pid and frontPid == pid then
+                attachAppFocusWatcher(frontApp, true)
+            end
+        elseif eventType == application.watcher.terminated
+            or eventType == application.watcher.hidden
+            or eventType == application.watcher.deactivated then
+            local okPid, pid = pcall(function() return app and app:pid() end)
+            if okPid and pid and pid == state.uiWatcherPid then
+                stopUiWatcher()
+            end
+        end
+    end)
 end
 
 -- ============================================
@@ -523,9 +896,14 @@ local function cleanup()
         state.screenWatcher:stop()
         state.screenWatcher = nil
     end
-    if state.windowFilter then
-        state.windowFilter:unsubscribeAll()
-        state.windowFilter = nil
+    if state.caffeinateWatcher then
+        state.caffeinateWatcher:stop()
+        state.caffeinateWatcher = nil
+    end
+    stopUiWatcher()
+    if state.appWatcher then
+        state.appWatcher:stop()
+        state.appWatcher = nil
     end
     if state.focusTimer then
         state.focusTimer:stop()
@@ -538,11 +916,59 @@ local function cleanup()
 
     -- Clear focus memory to free memory
     state.lastFocusedWindow = {}
+    state.lastFocusedTime = {}
+    state.lastScreenFrame = nil
     state.isDragging = false
+    state.displayAsleep = false
+    state.systemAsleep = false
+    state.screenLocked = false
+    state.dragStartScreen = nil
+    state.lastClickTime = -math.huge
 
     if CONFIG.debugConsole then
         log("FFM cleanup complete")
     end
+end
+
+-- Start or pause active watchers based on enabled, sleep/lock, and multi-monitor state
+syncActiveState = function()
+    local active = state.enabled and not isPausedForSleep() and hasMultipleScreens()
+
+    if active then
+        if state.mouseWatcher and not state.mouseWatcher:isEnabled() then
+            state.mouseWatcher:start()
+        end
+        if state.mouseWatcher and not state.mouseWatcher:isEnabled() then
+            alert.show("⚠️ FFM: mouse watcher could not start. Check Accessibility, then reload.", CONFIG.alertLong)
+            log("FFM watcher could not start")
+            cleanup()
+            return false
+        end
+        if state.pollTimer and not state.pollTimer:running() then
+            state.pollTimer:start()
+        end
+        if state.appWatcher then
+            state.appWatcher:start()
+        end
+        local okApp, frontApp = pcall(application.frontmostApplication)
+        attachAppFocusWatcher(okApp and frontApp or nil, false)
+        updateLastScreen(mouse.getCurrentScreen())
+    else
+        cancelFocus()
+        cancelDragEnd()
+        state.isDragging = false
+        state.dragStartScreen = nil
+        if state.mouseWatcher then state.mouseWatcher:stop() end
+        if state.pollTimer then state.pollTimer:stop() end
+        stopUiWatcher()
+        if state.appWatcher then state.appWatcher:stop() end
+        if not state.enabled then
+            if state.screenWatcher then state.screenWatcher:stop() end
+            if state.caffeinateWatcher then state.caffeinateWatcher:stop() end
+        end
+    end
+
+    return true
 end
 
 -- Initialize all watchers
@@ -556,36 +982,39 @@ local function initialize()
                    "enable Hammerspoon, then reload (⌃⌥⌘R).", CONFIG.alertLong)
         hs.accessibilityState(true)  -- prompt + open the System Settings pane
         log("FFM init aborted: Accessibility permission not granted")
-        return
+        return false
     end
 
-    -- Create single window filter instance (memory efficient)
-    state.windowFilter = window.filter.new()
-
-    -- Subscribe to window focus events
-    subscribeToWindowFocus()
-
-    -- Create and start watchers
+    -- Create watchers
+    state.appWatcher = createAppWatcher()
     state.mouseWatcher = createMouseWatcher()
     state.pollTimer = createPollTimer()
     state.screenWatcher = createScreenWatcher()
+    state.caffeinateWatcher = createCaffeinateWatcher()
 
     -- Secondary guard: eventtap.new can return nil in rare cases
     if not state.mouseWatcher then
         alert.show("⚠️ FFM: failed to create mouse watcher.", CONFIG.alertLong)
         log("FFM init failed: eventtap.new returned nil")
-        return
+        cleanup()
+        return false
     end
 
-    state.mouseWatcher:start()
-    if state.pollTimer then state.pollTimer:start() end
-    if state.screenWatcher then state.screenWatcher:start() end
+    if state.enabled then
+        if state.screenWatcher then state.screenWatcher:start() end
+        if state.caffeinateWatcher then state.caffeinateWatcher:start() end
+    end
 
-    alert.show("FFM (monitor→focus) loaded", CONFIG.alertNormal)
+    if not syncActiveState() then
+        return false
+    end
+
+    alert.show("FFM (monitor→focus) loaded: " .. (state.enabled and "ON" or "OFF"), CONFIG.alertNormal)
     if CONFIG.debugConsole then
         log("FFM initialized; lastScreen = " .. screenId(state.lastScreen)
             .. ", enabled = " .. tostring(state.enabled))
     end
+    return true
 end
 
 -- ============================================
@@ -598,26 +1027,32 @@ local function setEnabled(v)
     if CONFIG.persistEnabled then
         hs.settings.set(SETTINGS_KEY, v)
     end
+    cancelFocus()
+    cancelDragEnd()
+    state.isDragging = false
+    state.dragStartScreen = nil
+    state.lastClickTime = -math.huge
+    updateLastScreen(mouse.getCurrentScreen())
 
     if state.enabled then
-        if state.mouseWatcher then state.mouseWatcher:start() end
-        if state.pollTimer then state.pollTimer:start() end
+        -- Clear stale sleep/lock flags in case macOS missed a wake/unlock event.
+        state.displayAsleep = false
+        state.systemAsleep = false
+        state.screenLocked = false
+        -- Retry initialization after permission or event-tap startup failures.
+        if not state.mouseWatcher then
+            initialize()
+            return
+        end
         if state.screenWatcher then state.screenWatcher:start() end
+        if state.caffeinateWatcher then state.caffeinateWatcher:start() end
+        if not syncActiveState() then
+            return
+        end
         alert.show("FFM → ON", CONFIG.alertNormal)
         if CONFIG.debugConsole then log("FFM enabled") end
     else
-        if state.mouseWatcher then state.mouseWatcher:stop() end
-        if state.pollTimer then state.pollTimer:stop() end
-        if state.screenWatcher then state.screenWatcher:stop() end
-        if state.focusTimer then
-            state.focusTimer:stop()
-            state.focusTimer = nil
-        end
-        if state.dragEndTimer then
-            state.dragEndTimer:stop()
-            state.dragEndTimer = nil
-        end
-        state.isDragging = false
+        syncActiveState()
         alert.show("FFM → OFF", CONFIG.alertNormal)
         if CONFIG.debugConsole then log("FFM disabled") end
     end
@@ -650,13 +1085,20 @@ hotkey.bind(HK.mods, HK.debug, function()
     local cur = mouse.getCurrentScreen()
     local memCount = 0
     for _ in pairs(state.lastFocusedWindow) do memCount = memCount + 1 end
+    local tapActive = state.mouseWatcher and state.mouseWatcher:isEnabled() or false
+    local pollRunning = state.pollTimer and state.pollTimer:running() or false
 
     local msg = string.format(
-        "FFM State:\nEnabled: %s\nAccessibility: %s\nCurrent Screen: %s\nLast Screen: %s\nMemory: %d screens\nDragging: %s",
+        "FFM State:\nEnabled: %s\nActive: %s\nPoll: %s\nMulti-screen: %s\nPaused: %s\nAccessibility: %s\nCurrent Screen: %s\nLast Screen: %s\nUI Watcher PID: %s\nMemory: %d screens\nDragging: %s",
         tostring(state.enabled),
+        tostring(tapActive),
+        tostring(pollRunning),
+        tostring(hasMultipleScreens()),
+        tostring(isPausedForSleep()),
         tostring(hs.accessibilityState()),
         screenId(cur),
         screenId(state.lastScreen),
+        tostring(state.uiWatcherPid),
         memCount,
         tostring(state.isDragging)
     )
@@ -667,6 +1109,7 @@ end)
 -- Clear focus memory (useful for debugging)
 hotkey.bind(HK.mods, HK.clearMemory, function()
     state.lastFocusedWindow = {}
+    state.lastFocusedTime = {}
     alert.show("Focus memory cleared", CONFIG.alertNormal)
     if CONFIG.debugConsole then
         log("Focus memory cleared")

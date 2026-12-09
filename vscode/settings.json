@@ -1,0 +1,16 @@
+{
+  "workbench.startupEditor": "none",
+  "workbench.colorTheme": "Solarized Light",
+  "editor.fontFamily": "JetBrainsMono Nerd Font Mono, Menlo, monospace",
+  "terminal.integrated.fontFamily": "JetBrainsMono Nerd Font Mono",
+  "terminal.integrated.enableMultiLinePasteWarning": "never",
+  "explorer.confirmDragAndDrop": false,
+  "explorer.confirmDelete": false,
+  "update.showReleaseNotes": false,
+  "security.promptForLocalFileProtocolHandling": false,
+  "extensions.ignoreRecommendations": true,
+  "C_Cpp.default.compilerPath": "/opt/homebrew/bin/g++-16",
+  "C_Cpp.default.cppStandard": "c++20",
+  "C_Cpp.default.cStandard": "c17",
+  "C_Cpp.default.intelliSenseMode": "macos-gcc-arm64"
+}

@@ -1,76 +1,109 @@
+# ============================================================
+# ~/.gitconfig — Modern Git configuration (Delta + zdiff3)
+# ============================================================
+
 [user]
-    name = Eftikhar Azim
-    email = eftikharazim.107308@gmail.com
+	name = Eftikhar Azim
+	email = eftikharazim.107308@gmail.com
 
 [init]
-    defaultBranch = main
+	defaultBranch = main
 
 [core]
-    editor = code --wait
-    excludesFile = ~/.gitignore_global
-    autocrlf = input
-    pager = less -FRX
+	editor = code --wait
+	excludesFile = ~/.gitignore_global
+	autocrlf = input
+	pager = delta
+	fsmonitor = true
+	untrackedCache = true
+
+[interactive]
+	diffFilter = delta --color-only
+
+[delta]
+	navigate = true
+	line-numbers = true
+	features = catppuccin-mocha
+	syntax-theme = Catppuccin Mocha
+
+[include]
+	path = ~/.config/delta/catppuccin.gitconfig
 
 [pull]
-    rebase = true
+	rebase = true
+
+[rebase]
+	autoStash = true
+	autoSquash = true
 
 [push]
-    default = current
-    autoSetupRemote = true
+	default = current
+	autoSetupRemote = true
 
 [fetch]
-    prune = true
+	prune = true
+	pruneTags = true
 
 [diff]
-    colorMoved = zebra
+	algorithm = histogram
+	colorMoved = default
 
 [merge]
-    conflictStyle = diff3
+	conflictStyle = zdiff3
 
 [rerere]
-    enabled = true
+	enabled = true
 
-# Aliases - common shortcuts
+[branch]
+	sort = -committerdate
+
+[commit]
+	verbose = true
+
+[help]
+	autocorrect = prompt
+
+[credential "https://github.com"]
+	helper =
+	helper = !/opt/homebrew/bin/gh auth git-credential
+
+[credential "https://gist.github.com"]
+	helper =
+	helper = !/opt/homebrew/bin/gh auth git-credential
+
+# Optional: uncomment after generating ~/.ssh/id_ed25519.pub (and uploading it as a GitHub signing key)
+# [gpg]
+# 	format = ssh
+# [user]
+# 	signingkey = ~/.ssh/id_ed25519.pub
+# [commit]
+# 	gpgsign = true
+
 [alias]
-    # Status and logging
-    s = status -sb
-    l = log --oneline -15
-    lg = log --graph --oneline --decorate -15
-    ll = log --graph --pretty=format:'%C(yellow)%h%Creset -%C(auto)%d%Creset %s %C(dim)(%cr) %C(cyan)<%an>%Creset' -15
-    
-    # Branching
-    br = branch
-    co = checkout
-    sw = switch
-    new = switch -c
-    
-    # Staging and committing
-    a = add
-    aa = add --all
-    cm = commit -m
-    ca = commit --amend --no-edit
-    cam = commit --amend -m
-    
-    # Diff
-    d = diff
-    ds = diff --staged
-    
-    # Undo helpers
-    unstage = restore --staged
-    undo = reset HEAD~1 --mixed
-    discard = checkout --
-    
-    # Remote
-    p = push
-    pf = push --force-with-lease
-    pl = pull
-    
-    # Stash
-    st = stash
-    stp = stash pop
-    stl = stash list
-    
-    # Utility
-    last = log -1 HEAD --stat
-    contributors = shortlog -sn
-    aliases = config --get-regexp alias
+	s = status -sb
+	l = log --oneline -15
+	lg = log --graph --oneline --decorate -15
+	ll = log --graph --pretty=format:'%C(yellow)%h%Creset -%C(auto)%d%Creset %s %C(dim)(%cr) %C(cyan)<%an>%Creset' -15
+	br = branch
+	co = checkout
+	sw = switch
+	new = switch -c
+	a = add
+	aa = add --all
+	cm = commit -m
+	ca = commit --amend --no-edit
+	cam = commit --amend -m
+	d = diff
+	ds = diff --staged
+	unstage = restore --staged
+	undo = reset HEAD~1 --mixed
+	discard = checkout --
+	p = push
+	pf = push --force-with-lease
+	pl = pull
+	st = stash
+	stp = stash pop
+	stl = stash list
+	last = log -1 HEAD --stat
+	contributors = shortlog -sn
+	aliases = config --get-regexp alias
