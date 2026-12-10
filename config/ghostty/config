@@ -1,9 +1,12 @@
 # Ghostty configuration
 theme = Catppuccin Mocha
-font-family = JetBrainsMono Nerd Font Mono
+font-family = JetBrainsMono Nerd Font
 font-size = 13
 window-padding-x = 8
 window-padding-y = 6
-macos-option-as-alt = true
+macos-titlebar-style = tabs
+macos-option-as-alt = left
+mouse-hide-while-typing = true
 copy-on-select = clipboard
 shell-integration = detect
+shell-integration-features = cursor,sudo,title,ssh-env,ssh-terminfo,path

@@ -390,6 +390,7 @@ APPSUP="$HOME/Library/Application Support"
 
 # Format: Application Support dir|Label|process name[ process name...]
 ELECTRON_APPS="
+Antigravity|Antigravity|Antigravity
 Claude|Claude desktop|Claude
 Code|VS Code|Code Electron Visual Studio Code
 Code - Insiders|VS Code Insiders|Code - Insiders
@@ -523,6 +524,8 @@ report_only "Chrome profile" "$CHROME_DIR/Default" \
     "history, passwords, extensions"
 report_only "Docker Desktop" "$HOME/Library/Containers/com.docker.docker" \
     "run 'docker system df', then prune deliberately"
+report_only "OrbStack" "$HOME/Library/Group Containers/HUAQ24HBR6.dev.orbstack" \
+    "manage containers/VMs with 'orb' or 'docker system prune'"
 report_only "Xcode iOS DeviceSupport" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
     "regenerates per device/OS — delete old ones by hand"
 report_only "Xcode Archives" "$HOME/Library/Developer/Xcode/Archives" \
@@ -535,12 +538,12 @@ for pd in dev Projects projects code Code src repos workspace Developer; do
     [ -d "$HOME/$pd" ] || continue
     nm_kb=0
     while IFS= read -r d; do nm_kb=$((nm_kb + $(size_kb "$d"))); done \
-        < <(find "$HOME/$pd" -maxdepth 4 -type d -name node_modules 2>/dev/null)
+        < <(find "$HOME/$pd" -maxdepth 4 -type d -name node_modules -prune -print 2>/dev/null)
     [ "$nm_kb" -gt 0 ] && printf '  %-30s %8s   %s\n' "node_modules in ~/$pd" \
         "$(human_kb "$nm_kb")" "rebuild with 'npm install' — per project by hand"
     bo_kb=0
     while IFS= read -r d; do bo_kb=$((bo_kb + $(size_kb "$d"))); done \
-        < <(find "$HOME/$pd" -maxdepth 5 -type d \( -name bin -o -name obj -o -name target \) 2>/dev/null)
+        < <(find "$HOME/$pd" -maxdepth 5 -type d \( -name bin -o -name obj -o -name target \) -prune -print 2>/dev/null)
     [ "$bo_kb" -gt 0 ] && printf '  %-30s %8s   %s\n' "build output in ~/$pd" \
         "$(human_kb "$bo_kb")" "rebuild from source — per project by hand"
 done

@@ -3,6 +3,13 @@ Host github.com
   HostName ssh.github.com
   Port 443
   User git
-  AddKeysToAgent yes
-  UseKeychain yes
   IdentityFile ~/.ssh/id_ed25519
+  IdentitiesOnly yes
+
+# Safe defaults for all SSH hosts
+Host *
+  AddKeysToAgent yes
+  IgnoreUnknown UseKeychain
+  UseKeychain yes
+  ServerAliveInterval 60
+  ServerAliveCountMax 3

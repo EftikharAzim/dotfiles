@@ -10,11 +10,12 @@
 	defaultBranch = main
 
 [core]
-	editor = code --wait
+	editor = vim
 	excludesFile = ~/.gitignore_global
 	autocrlf = input
 	pager = delta
-	fsmonitor = true
+	# Enable per-repo in huge monorepos; off globally to avoid idle daemons on 8 GB RAM
+	# fsmonitor = true
 	untrackedCache = true
 
 [interactive]
@@ -35,6 +36,7 @@
 [rebase]
 	autoStash = true
 	autoSquash = true
+	updateRefs = true
 
 [push]
 	default = current
@@ -57,6 +59,9 @@
 [branch]
 	sort = -committerdate
 
+[tag]
+	sort = version:refname
+
 [commit]
 	verbose = true
 
@@ -74,6 +79,8 @@
 # Optional: uncomment after generating ~/.ssh/id_ed25519.pub (and uploading it as a GitHub signing key)
 # [gpg]
 # 	format = ssh
+# [gpg "ssh"]
+# 	allowedSignersFile = ~/.ssh/allowed_signers
 # [user]
 # 	signingkey = ~/.ssh/id_ed25519.pub
 # [commit]
@@ -97,7 +104,7 @@
 	ds = diff --staged
 	unstage = restore --staged
 	undo = reset HEAD~1 --mixed
-	discard = checkout --
+	discard = restore --
 	p = push
 	pf = push --force-with-lease
 	pl = pull

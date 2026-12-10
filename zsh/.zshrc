@@ -10,7 +10,8 @@ if [ -z "$BREW_PREFIX" ] && command -v brew >/dev/null 2>&1; then
   BREW_PREFIX="$(brew --prefix 2>/dev/null)"
 fi
 
-# --- PATH ---------------------------------------------------------------------
+# --- PATH (deduplicated automatically on reload) ------------------------------
+typeset -U path PATH fpath FPATH
 export PATH="$HOME/.local/bin:$HOME/go/bin:$PATH"
 if [ -n "$BREW_PREFIX" ] && [ -d "$BREW_PREFIX/opt/libpq/bin" ]; then
   export PATH="$BREW_PREFIX/opt/libpq/bin:$PATH"
@@ -26,7 +27,7 @@ fi
 # --- Completion system (cached for 24h for fast shell startup) ----------------
 [ -n "$BREW_PREFIX" ] && fpath=("$BREW_PREFIX/share/zsh/site-functions" $fpath)
 autoload -Uz compinit
-if [ -f "$HOME/.zcompdump" ] && [ -n "$(find "$HOME/.zcompdump" -mmin -1440 2>/dev/null)" ]; then
+if [[ -n ${HOME}/.zcompdump(#qN.mh-24) ]]; then
   compinit -i -C
 else
   compinit -i
@@ -41,17 +42,18 @@ zstyle ':completion:*:descriptions' format '%F{cyan}%d%f'
 HISTFILE="$HOME/.zsh_history"
 HISTSIZE=50000
 SAVEHIST=50000
-setopt SHARE_HISTORY HIST_IGNORE_ALL_DUPS HIST_IGNORE_SPACE HIST_REDUCE_BLANKS
+setopt SHARE_HISTORY EXTENDED_HISTORY HIST_VERIFY HIST_IGNORE_ALL_DUPS HIST_IGNORE_SPACE HIST_REDUCE_BLANKS
 
 # --- Shell behaviour ----------------------------------------------------------
 setopt AUTO_CD
 setopt INTERACTIVE_COMMENTS
 
-# --- Editor -------------------------------------------------------------------
+# --- Editor (lightweight Vim in terminal, VS Code for GUI visual edits) -------
+export EDITOR="vim"
 if command -v code >/dev/null 2>&1; then
-  export EDITOR="code --wait"
+  export VISUAL="code --wait"
 else
-  export EDITOR="vim"
+  export VISUAL="vim"
 fi
 
 # --- Prompt & Smart Navigation ------------------------------------------------
@@ -98,6 +100,7 @@ alias grep="grep --color=auto"
 alias reload="source ~/.zshrc"
 alias path='echo $PATH | tr ":" "\n"'
 alias awake="caffeinate -dimsu"
+alias mac-doctor="$HOME/dotfiles/install.sh --doctor"
 
 # Git shortcuts
 alias g="git"
@@ -131,15 +134,24 @@ extract() {
 }
 
 mac-update() {
-  brew update && brew upgrade && brew upgrade --cask --greedy && brew cleanup
+  brew update && brew upgrade && brew upgrade --cask --greedy-latest && brew cleanup
+  local _gpp_list=(/opt/homebrew/bin/g++-[0-9]*(Nn))
+  if (( ${#_gpp_list} )); then
+    mkdir -p "$HOME/.local/bin"
+    ln -sfn "${_gpp_list[-1]}" "$HOME/.local/bin/g++-brew"
+  fi
   if command -v uv >/dev/null 2>&1; then
     case "$(command -v uv)" in
       /opt/homebrew/*|/usr/local/*) ;;
       *) uv self update ;;
     esac
     uv python upgrade
+    uv tool upgrade --all
   fi
-  echo "Check macOS system updates with: softwareupdate -l"
+  if command -v code >/dev/null 2>&1; then
+    code --update-extensions
+  fi
+  echo "Check macOS updates: softwareupdate -l  |  Post-update health check: mac-doctor"
 }
 
 # --- Plugins (syntax-highlighting MUST be sourced last) -----------------------
