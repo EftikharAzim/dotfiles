@@ -119,6 +119,7 @@ alias path='echo $PATH | tr ":" "\n"'
 alias awake="caffeinate -dimsu"
 alias mac-doctor="$HOME/dotfiles/install.sh --doctor"
 alias fix-dock="killall Dock Spotlight"
+alias cheat="mac-help"
 
 # Git shortcuts
 alias g="git"
@@ -201,6 +202,86 @@ gcb() {
 tmp() {
   local dir
   dir="$(mktemp -d "${TMPDIR:-/tmp}/scratch.XXXXXX")" && cd "$dir" && pwd
+}
+
+mac-help() {
+  local sheet="$HOME/dotfiles/CHEATSHEET.md"
+  if [[ "${1:-}" == "--full" || "${1:-}" == "-f" ]]; then
+    if [ -f "$sheet" ]; then
+      if command -v bat >/dev/null 2>&1; then
+        bat --paging=always "$sheet"
+      else
+        less "$sheet"
+      fi
+      return 0
+    fi
+  fi
+
+  local entries
+  entries="$(cat <<'EOF'
+[Help]      cheat / mac-help [topic]     — Interactive fuzzy search of all shortcuts (Ctrl-O opens full CHEATSHEET.md)
+[Help]      cheat --full                 — Read full plain-English Mac & SWE Productivity Guide in bat
+[Nav]       z <folder> / zi              — Jump to any visited folder instantly by partial name (zoxide)
+[Nav]       ll / la / lt                 — Detailed git-aware file list (ll), hidden files (la), 2-level tree (lt)
+[Nav]       mkcd <dir> / tmp             — Create+enter folder (mkcd) or jump into disposable scratch folder (tmp)
+[Search]    Ctrl+R                       — Fuzzy-search your 50,000-line shell command history
+[Search]    Ctrl+T                       — Fuzzy-pick any file under current folder with syntax preview
+[Search]    Left-Option + C              — Fuzzy-jump into any subfolder with tree preview
+[Search]    rgi [query]                  — Live ripgrep code search + bat preview -> opens Vim at exact line
+[C++/Py]    cpprun <file.cpp> [args]     — Compile & run C++20 cleanly in ~/.cache/cpprun (uses precompiled bits/stdc++.h)
+[C++/Py]    cpp-pch                      — Rebuild precompiled <bits/stdc++.h> header for instant cpprun builds
+[C++/Py]    ruff check --fix .           — Ultra-fast Python linter & autofixer (pair with: ruff format .)
+[C++/Py]    uv run <script.py>           — Run Python with managed uv runtime / project dependencies
+[Dev]       ports / killport <port>      — Show listening localhost TCP ports or stop a stuck server on <port>
+[Git]       gst / gd / glog / glo        — git status (gst), diff via delta (gd), commit graph (glog), last 20 (glo)
+[Git]       gcb                          — Fuzzy switch Git branches sorted by most recent commit
+[Git]       gaa / gc / gcm "msg"         — Stage all (gaa), commit in Vim (gc), or inline message commit (gcm)
+[Git]       gp / gl                      — git push (gp) / git pull --rebase (gl)
+[Ghostty]   Cmd+T / Cmd+W                — New terminal tab / close current tab or split
+[Ghostty]   Cmd+D / Cmd+Shift+D          — Split terminal right (vertical) / split down (horizontal)
+[Ghostty]   Cmd+Option+Arrows            — Move focus between Ghostty split panes (Cmd+Shift+Enter zooms pane)
+[Vim]       Space ?  (or :Cheat)         — Open floating quick-reference popup right inside Vim
+[Vim]       Space f f / Space f g        — Fuzzy find project files (ff) or live ripgrep text across project (fg)
+[Vim]       Space f b / Space f r        — Switch open buffers (fb) or recently edited files (fr)
+[Vim]       Space e / Space t            — Toggle file explorer sidebar (e) or bottom terminal split (t, Esc Esc exits)
+[Vim AI]    Space a i / Space a f        — Toggle Antigravity CLI (agy) AI split (ai) or send @current-file to agy (af)
+[Vim LSP]   gd / gr / K                  — Go to definition (gd), show references (gr), floating docs hover (K)
+[Vim LSP]   Space r n / Space c a        — Smart rename symbol across files (rn) or apply LSP code action/fix (ca)
+[Vim LSP]   Space c f / [d / ]d          — Format code buffer (cf) or jump to prev/next error/warning ([d / ]d)
+[Vim Edit]  gcc / gc (visual)            — Comment or uncomment current line (gcc) or visual selection (gc)
+[Vim Edit]  ysiw" / cs"' / ds"           — Surround word with " (ysiw"), change " to ' (cs"'), delete " (ds")
+[Vim Edit]  Visual J / K                 — Move selected lines down/up cleanly with auto-reindent
+[Vim Git]   ]c / [c / Space h p          — Next/prev changed Git hunk (]c/[c) or preview hunk diff inline (hp)
+[Vim Git]   Space g s / Space g b        — Interactive Git status (:Git) or line-by-line Git blame (gb)
+[Vim UI]    Space b g / Space s          — Toggle dark Mocha <-> light Latte theme (bg) or strip trailing spaces (s)
+[Monitor]   Ctrl+Opt+ G / V / A / C / O  — Instant jump to Ghostty / VS Code / Antigravity / Chrome / Obsidian (docked)
+[Monitor]   Ctrl+Opt+Cmd + Up / Down     — Throw active window to upper/lower monitor (docked)
+[Monitor]   Ctrl+Opt+Cmd + V             — Type clipboard as keystrokes (bypasses paste-blocked web fields, docked)
+[macOS]     Ctrl+Cmd + Mouse Drag        — Move ANY window by dragging anywhere inside it (no hunting titlebars)
+[macOS]     Option + Window Drag         — Snap-tile window to screen edges/halves (plain drag crosses monitors smoothly)
+[macOS]     Cmd+Space -> Cmd+4           — Native macOS 27 Spotlight Clipboard History
+[macOS]     Cmd+Shift+4 / Cmd+Shift+5    — Area screenshot (-> ~/Pictures/Screenshots + bottom-right popup) / screen record
+[System]    mac-update                   — Update Homebrew, casks, g++-brew, PCH, uv Python/tools, VS Code & Vim plugins
+[System]    mac-doctor                   — Read-only 20-check health audit after any macOS or tool update
+[System]    mac-cleanup.sh [--apply]     — Preview (dry-run) or safely clean developer/app caches
+[System]    awake / fix-dock             — Keep Mac awake during long tasks (awake) or restart stuck Dock/Apps (fix-dock)
+EOF
+)"
+
+  if command -v fzf >/dev/null 2>&1; then
+    local picked
+    picked="$(printf '%s\n' "$entries" | fzf \
+      --query "${*:-}" \
+      --height 75% \
+      --layout reverse \
+      --border \
+      --prompt 'cheat> ' \
+      --header 'Type to search • Enter prints reminder • Ctrl-O opens full CHEATSHEET.md' \
+      --bind "ctrl-o:execute(bat --paging=always \"$sheet\" 2>/dev/null || less \"$sheet\")")" || return 0
+    [ -n "$picked" ] && printf '%s\n' "$picked"
+  else
+    printf '%s\n' "$entries"
+  fi
 }
 
 _find_brew_gpp() {

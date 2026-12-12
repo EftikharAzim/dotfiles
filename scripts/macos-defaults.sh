@@ -77,7 +77,7 @@ GROUP_LABELS=(
   "Trackpad & Mouse (Tap to Click, 3-Finger Drag, Silent Light Click)"
   "Dock, Mission Control, Spaces & Control-Guarded Hot Corners"
   "Finder, Dialogs & .DS_Store Hygiene"
-  "Screenshots (~/Pictures/Screenshots, PNG, No Shadow, Instant)"
+  "Screenshots (~/Pictures/Screenshots, PNG, No Shadow, Floating Thumbnail)"
   "Standard F1-F12 Function Keys (optional)"
   "Hide All Desktop Icons Completely (optional)"
   "Touch ID for sudo (/etc/pam.d/sudo_local) [sudo]"
@@ -455,7 +455,7 @@ apply_group_screenshots() {
   apply_default com.apple.screencapture location -string "$HOME/Pictures/Screenshots"
   apply_default com.apple.screencapture disable-shadow -bool true
   apply_default com.apple.screencapture type -string "png"
-  apply_default com.apple.screencapture show-thumbnail -bool false
+  apply_default com.apple.screencapture show-thumbnail -bool true
 }
 
 apply_group_fn_keys() {

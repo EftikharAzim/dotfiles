@@ -172,7 +172,11 @@ function! s:SetupLsp() abort
           \ name: 'clangd',
           \ filetype: ['c', 'cpp'],
           \ path: exepath('clangd'),
-          \ args: ['--background-index', '--clang-tidy'],
+          \ args: [
+          \   '--background-index',
+          \   '--clang-tidy',
+          \   '--query-driver=' . expand('~/.local/bin/g++-brew') . ',/opt/homebrew/bin/g++-*',
+          \ ],
           \ })
   endif
   if executable('basedpyright-langserver')
@@ -276,6 +280,87 @@ function! s:StripTrailingWhitespace() abort
   echom 'Trimmed trailing whitespace'
 endfunction
 
+let s:ai_bufnr = -1
+
+function! s:ToggleAi() abort
+  let l:cmd = executable('agy') ? 'agy' : (executable('gemini') ? 'gemini' : '')
+  if empty(l:cmd)
+    echohl WarningMsg | echom 'agy CLI not found (run: brew install --cask antigravity-cli)' | echohl None
+    return
+  endif
+  if s:ai_bufnr != -1 && bufexists(s:ai_bufnr)
+    let l:win = bufwinnr(s:ai_bufnr)
+    if l:win != -1
+      if winnr() == l:win
+        hide
+      else
+        execute l:win . 'wincmd w'
+      endif
+      return
+    endif
+    let l:cols = max([48, (&columns * 40) / 100])
+    execute 'vertical botright ' . l:cols . 'sbuffer ' . s:ai_bufnr
+    return
+  endif
+  let l:cols = max([48, (&columns * 40) / 100])
+  execute 'vertical botright terminal ++cols=' . l:cols . ' ' . l:cmd
+  let s:ai_bufnr = bufnr('%')
+  setlocal nobuflisted
+endfunction
+
+function! s:AiAskCurrentFile() abort
+  let l:file = expand('%:.')
+  call s:ToggleAi()
+  if s:ai_bufnr != -1 && bufexists(s:ai_bufnr) && !empty(l:file)
+    call term_sendkeys(s:ai_bufnr, '@' . l:file . ' ')
+  endif
+endfunction
+
+function! s:CheatPopupFilter(winid, key) abort
+  if a:key ==# 'q' || a:key ==# "\<Esc>" || a:key ==# ' ' || a:key ==# '?' || a:key ==# "\<CR>"
+    call popup_close(a:winid)
+    return 1
+  endif
+  return 0
+endfunction
+
+function! s:ShowCheatPopup() abort
+  let l:lines = [
+        \ ' Fuzzy Find (fzf)                     LSP Code Intelligence',
+        \ '   Space f f   Find project files       gd / gr     Definition / References',
+        \ '   Space f g   Live ripgrep search      K           Hover docs popup',
+        \ '   Space f b   Open buffers             Space r n   Rename symbol',
+        \ '   Space f r   Recent files             Space c a   Code action / quickfix',
+        \ '   Space f c   Git commits              Space c f   Format buffer',
+        \ '   Space f l   Lines in buffer          [d / ]d     Prev / next diagnostic',
+        \ '                                        Space d s   Document symbols',
+        \ ' Editing & Workspace',
+        \ '   gcc / gc    Toggle comment           Git & AI (Antigravity agy)',
+        \ '   ysiw"       Surround word with "     ]c / [c     Next / prev Git hunk',
+        \ '   cs"'' / ds"  Change / delete quotes   Space h p   Preview hunk (hs=stage, hu=undo)',
+        \ '   Visual J/K  Move lines down / up     Space g s   Git status (:Git)',
+        \ '   Space p     Visual paste (keep yank) Space g b   Git blame (:Git blame)',
+        \ '   Space e     File explorer sidebar    Space a i   Toggle agy AI terminal split',
+        \ '   Space t     Bottom terminal split    Space a f   Send @current-file to agy',
+        \ '   Esc Esc     Exit terminal input      Ctrl-w h/l  Move between code & splits',
+        \ '   Space b g   Toggle Mocha/Latte       Space s     Trim trailing whitespace',
+        \ ]
+  if exists('*popup_create')
+    call popup_create(l:lines, #{
+          \ title: ' Vim 9.1 SWE Quick Reference (q / Esc to close) ',
+          \ border: [],
+          \ borderchars: ['─', '│', '─', '│', '╭', '╮', '╯', '╰'],
+          \ borderhighlight: ['Title'],
+          \ padding: [1, 2, 1, 2],
+          \ mapping: 0,
+          \ filter: function('s:CheatPopupFilter'),
+          \ })
+  else
+    echo join(l:lines, "\n")
+  endif
+endfunction
+command! -bar Cheat call <SID>ShowCheatPopup()
+
 " --- Key Mappings -----------------------------------------------------------
 let mapleader = " "
 
@@ -286,6 +371,9 @@ nnoremap <leader>h :nohlsearch<CR>
 nnoremap <silent> <leader>bg :call <SID>ToggleTheme()<CR>
 nnoremap <silent> <leader>e  :Lexplore<CR>
 nnoremap <silent> <leader>t  :botright terminal ++rows=12<CR>
+nnoremap <silent> <leader>ai :call <SID>ToggleAi()<CR>
+nnoremap <silent> <leader>af :call <SID>AiAskCurrentFile()<CR>
+nnoremap <silent> <leader>?  :call <SID>ShowCheatPopup()<CR>
 tnoremap <Esc><Esc> <C-\><C-n>
 
 " Fuzzy Finding (fzf.vim with native fallbacks)

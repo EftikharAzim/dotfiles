@@ -203,6 +203,7 @@ LINKS=(
   "config/linearmouse/linearmouse.json|$HOME/.config/linearmouse/linearmouse.json"
   "vim/.vimrc|$HOME/.vimrc"
   "vim/colors/catppuccin.vim|$HOME/.config/vim/colors/catppuccin.vim"
+  "config/clangd/config.yaml|$HOME/Library/Preferences/clangd/config.yaml"
   "hammerspoon/init.lua|$HOME/.hammerspoon/init.lua"
   "vscode/settings.json|$HOME/Library/Application Support/Code/User/settings.json"
   "scripts/mac-cleanup.sh|$HOME/.local/bin/mac-cleanup.sh"
@@ -1161,6 +1162,12 @@ run_doctor() {
     doc_ok "Vim LSP servers ready (clangd, basedpyright-langserver, ruff, typescript-language-server)"
   else
     doc_warn "Missing Vim LSP server(s): ${missing_lsp[*]}"
+  fi
+
+  if command -v agy >/dev/null 2>&1; then
+    doc_ok "Antigravity CLI available: $(agy --version 2>/dev/null | head -n 1 || echo installed)"
+  else
+    doc_warn "agy CLI not found on PATH (run: brew install --cask antigravity-cli)"
   fi
 
   if [[ -d "/Applications/BetterDisplay.app" ]]; then

@@ -1,0 +1,8 @@
+If:
+  PathMatch: [.*\.cpp, .*\.cc, .*\.cxx, .*\.hpp]
+CompileFlags:
+  Compiler: g++-brew
+  Add: [-std=c++20]
+Diagnostics:
+  UnusedIncludes: None
+  MissingIncludes: None
