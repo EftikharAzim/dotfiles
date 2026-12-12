@@ -291,6 +291,14 @@ mac-update() {
   if command -v code >/dev/null 2>&1; then
     code --update-extensions
   fi
+  local _vim_pack_dir="${XDG_DATA_HOME:-$HOME/.local/share}/vim/pack/plugins/start"
+  if [ -d "$_vim_pack_dir" ]; then
+    local _vp
+    for _vp in "$_vim_pack_dir"/*(N/); do
+      [ -d "$_vp/.git" ] && git -C "$_vp" pull --ff-only --quiet
+    done
+    command -v vim >/dev/null 2>&1 && vim --not-a-term -c 'silent! helptags ALL | qa!' >/dev/null 2>&1
+  fi
   echo "Check macOS updates: softwareupdate -l  |  Post-update health check: mac-doctor"
 }
 

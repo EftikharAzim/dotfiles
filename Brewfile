@@ -21,8 +21,9 @@ brew "zsh-syntax-highlighting"
 # --- Languages & Toolchains (Python via uv, Node, C++) ------
 # uv manages Python versions (install 3.15 via: uv python install 3.15 --default)
 brew "uv"
-# Node.js Active LTS (v26)
+# Node.js Active LTS (v26) + TypeScript/JavaScript LSP
 brew "node"
+brew "typescript-language-server"
 # Homebrew GCC/g++ (for C++ CP <bits/stdc++.h>)
 brew "gcc"
 

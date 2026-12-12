@@ -202,6 +202,7 @@ LINKS=(
   "config/ghostty/config|$HOME/.config/ghostty/config"
   "config/linearmouse/linearmouse.json|$HOME/.config/linearmouse/linearmouse.json"
   "vim/.vimrc|$HOME/.vimrc"
+  "vim/colors/catppuccin.vim|$HOME/.config/vim/colors/catppuccin.vim"
   "hammerspoon/init.lua|$HOME/.hammerspoon/init.lua"
   "vscode/settings.json|$HOME/Library/Application Support/Code/User/settings.json"
   "scripts/mac-cleanup.sh|$HOME/.local/bin/mac-cleanup.sh"
@@ -695,7 +696,47 @@ ensure_xdg_dirs() {
     "$HOME/.local/state/node" \
     "$HOME/.local/state/sqlite" \
     "$HOME/.local/state/vim/undo" \
+    "$HOME/.local/share/vim/pack/plugins/start" \
     "$HOME/.cache/zsh"
+}
+
+sync_vim_plugins() {
+  local pack_dir="$HOME/.local/share/vim/pack/plugins/start"
+  mkdir -p "$pack_dir"
+
+  if ! command -v git >/dev/null 2>&1; then
+    skip_msg "git not installed yet; skipping Vim package install"
+    return 0
+  fi
+
+  local entries=(
+    "lsp|https://github.com/yegappan/lsp.git"
+    "fzf.vim|https://github.com/junegunn/fzf.vim.git"
+    "vim-gitgutter|https://github.com/airblade/vim-gitgutter.git"
+    "vim-fugitive|https://github.com/tpope/vim-fugitive.git"
+    "vim-surround|https://github.com/tpope/vim-surround.git"
+    "lexima.vim|https://github.com/cohama/lexima.vim.git"
+  )
+
+  local entry name url cloned=0 existing=0
+  for entry in "${entries[@]}"; do
+    IFS='|' read -r name url <<< "$entry"
+    if [[ -d "$pack_dir/$name" ]]; then
+      existing=$((existing + 1))
+    else
+      info "Installing Vim package: $name"
+      if git clone --depth 1 --quiet "$url" "$pack_dir/$name"; then
+        cloned=$((cloned + 1))
+      else
+        warning "Could not clone Vim package: $name"
+      fi
+    fi
+  done
+
+  if command -v vim >/dev/null 2>&1; then
+    vim --not-a-term -c 'silent! helptags ALL | qa!' >/dev/null 2>&1 || true
+  fi
+  success "Vim 9 packages ready ($existing present, $cloned installed)"
 }
 
 build_bat_cache() {
@@ -1090,11 +1131,36 @@ run_doctor() {
     doc_warn "Auto-update flags incomplete (AutomaticDownload=${sw_dl:-unset}, SplatEnabled=${sw_splat:-unset}, AppStoreAutoUpdate=${app_auto:-unset})"
   fi
 
-  # 12. Extra developer tools & monitor-watcher LaunchAgent
+  # 12. Extra developer tools, Vim 9 packages & monitor-watcher LaunchAgent
   if command -v ruff >/dev/null 2>&1; then
     doc_ok "ruff available: $(ruff --version 2>/dev/null || echo installed)"
   else
     doc_warn "ruff not found on PATH (run: uv tool install ruff)"
+  fi
+
+  local vim_pack_dir="$HOME/.local/share/vim/pack/plugins/start"
+  local pkg missing_pkgs=()
+  for pkg in lsp fzf.vim vim-gitgutter vim-fugitive vim-surround lexima.vim; do
+    if [[ ! -d "$vim_pack_dir/$pkg" ]]; then
+      missing_pkgs[${#missing_pkgs[@]}]="$pkg"
+    fi
+  done
+  if (( ${#missing_pkgs[@]} == 0 )); then
+    doc_ok "Vim 9 packages installed (lsp, fzf.vim, gitgutter, fugitive, surround, lexima)"
+  else
+    doc_warn "Missing Vim 9 package(s): ${missing_pkgs[*]} (run: install.sh --links-only)"
+  fi
+
+  local lsp_bin missing_lsp=()
+  for lsp_bin in clangd basedpyright-langserver ruff typescript-language-server; do
+    if ! command -v "$lsp_bin" >/dev/null 2>&1; then
+      missing_lsp[${#missing_lsp[@]}]="$lsp_bin"
+    fi
+  done
+  if (( ${#missing_lsp[@]} == 0 )); then
+    doc_ok "Vim LSP servers ready (clangd, basedpyright-langserver, ruff, typescript-language-server)"
+  else
+    doc_warn "Missing Vim LSP server(s): ${missing_lsp[*]}"
   fi
 
   if [[ -d "/Applications/BetterDisplay.app" ]]; then
@@ -1185,6 +1251,7 @@ main() {
     ensure_xdg_dirs
     sync_gpp_symlink
     build_bat_cache
+    sync_vim_plugins
   fi
 
   if [[ "$MACOS_DRY_RUN" == true ]]; then

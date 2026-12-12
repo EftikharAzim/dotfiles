@@ -170,7 +170,11 @@ final class MonitorWatcher {
 
     private var isAsleep = false
     private var pendingDisplayWork: DispatchWorkItem?
+    private var pendingDisplayToken: UUID?
     private var pendingMouseWork: DispatchWorkItem?
+    private var pendingMouseToken: UUID?
+    private var driftTimer: DispatchSourceTimer?
+    private var screenParamObserver: NSObjectProtocol?
     private var sigTermSource: DispatchSourceSignal?
     private var sigIntSource: DispatchSourceSignal?
     private var reconfigRegistered = false
@@ -300,9 +304,16 @@ final class MonitorWatcher {
 
     func scheduleDisplaySync(delay: TimeInterval, reason: String) {
         pendingDisplayWork?.cancel()
+        let token = UUID()
+        pendingDisplayToken = token
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                self?.syncDisplays(reason: reason)
+                guard let self else { return }
+                if self.pendingDisplayToken == token {
+                    self.pendingDisplayWork = nil
+                    self.pendingDisplayToken = nil
+                }
+                self.syncDisplays(reason: reason)
             }
         }
         pendingDisplayWork = item
@@ -311,9 +322,16 @@ final class MonitorWatcher {
 
     func scheduleMouseSync(delay: TimeInterval, reason: String) {
         pendingMouseWork?.cancel()
+        let token = UUID()
+        pendingMouseToken = token
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                self?.syncMice(reason: reason)
+                guard let self else { return }
+                if self.pendingMouseToken == token {
+                    self.pendingMouseWork = nil
+                    self.pendingMouseToken = nil
+                }
+                self.syncMice(reason: reason)
             }
         }
         pendingMouseWork = item
@@ -323,6 +341,55 @@ final class MonitorWatcher {
     func scheduleFullSync(delay: TimeInterval, reason: String) {
         scheduleDisplaySync(delay: delay, reason: reason)
         scheduleMouseSync(delay: delay, reason: reason)
+    }
+
+    func reconcileDriftIfNeeded() {
+        guard !isAsleep else { return }
+
+        if pendingDisplayWork == nil {
+            let hasExt = currentDisplayState().hasExternal
+            let displayDrifted = displayManagedApps.contains { app in
+                FileManager.default.fileExists(atPath: app.appPath) && isRunning(bundleId: app.bundleId) != hasExt
+            }
+            if displayDrifted {
+                syncDisplays(reason: "drift-check")
+            }
+        }
+
+        if pendingMouseWork == nil {
+            let hasMouse = currentMouseState().hasExternalMouse
+            let mouseDrifted = mouseManagedApps.contains { app in
+                FileManager.default.fileExists(atPath: app.appPath) && isRunning(bundleId: app.bundleId) != hasMouse
+            }
+            if mouseDrifted {
+                syncMice(reason: "drift-check")
+            }
+        }
+    }
+
+    func stopDaemon() {
+        driftTimer?.cancel()
+        driftTimer = nil
+        pendingDisplayWork?.cancel()
+        pendingDisplayWork = nil
+        pendingDisplayToken = nil
+        pendingMouseWork?.cancel()
+        pendingMouseWork = nil
+        pendingMouseToken = nil
+        NSApplication.shared.stop(nil)
+        if let wakeupEvent = NSEvent.otherEvent(
+            with: .applicationDefined,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            subtype: 0,
+            data1: 0,
+            data2: 0
+        ) {
+            NSApplication.shared.postEvent(wakeupEvent, atStart: true)
+        }
     }
 
     func handleDisplayReconfig() {
@@ -377,13 +444,18 @@ final class MonitorWatcher {
     }
 
     func runDaemon() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
 
         let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         termSrc.setEventHandler {
             logMsg("Received SIGTERM; exiting monitor-watcher")
-            CFRunLoopStop(CFRunLoopGetMain())
+            Task { @MainActor in
+                MonitorWatcher.shared.stopDaemon()
+            }
         }
         termSrc.resume()
         sigTermSource = termSrc
@@ -391,7 +463,9 @@ final class MonitorWatcher {
         let intSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
         intSrc.setEventHandler {
             logMsg("Received SIGINT; exiting monitor-watcher")
-            CFRunLoopStop(CFRunLoopGetMain())
+            Task { @MainActor in
+                MonitorWatcher.shared.stopDaemon()
+            }
         }
         intSrc.resume()
         sigIntSource = intSrc
@@ -401,7 +475,11 @@ final class MonitorWatcher {
             Task { @MainActor in
                 MonitorWatcher.shared.isAsleep = true
                 MonitorWatcher.shared.pendingDisplayWork?.cancel()
+                MonitorWatcher.shared.pendingDisplayWork = nil
+                MonitorWatcher.shared.pendingDisplayToken = nil
                 MonitorWatcher.shared.pendingMouseWork?.cancel()
+                MonitorWatcher.shared.pendingMouseWork = nil
+                MonitorWatcher.shared.pendingMouseToken = nil
                 logMsg("System will sleep; pausing sync")
             }
         }
@@ -409,7 +487,11 @@ final class MonitorWatcher {
             Task { @MainActor in
                 MonitorWatcher.shared.isAsleep = true
                 MonitorWatcher.shared.pendingDisplayWork?.cancel()
+                MonitorWatcher.shared.pendingDisplayWork = nil
+                MonitorWatcher.shared.pendingDisplayToken = nil
                 MonitorWatcher.shared.pendingMouseWork?.cancel()
+                MonitorWatcher.shared.pendingMouseWork = nil
+                MonitorWatcher.shared.pendingMouseToken = nil
                 logMsg("Displays did sleep; pausing sync")
             }
         }
@@ -426,6 +508,16 @@ final class MonitorWatcher {
             }
         }
 
+        screenParamObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                MonitorWatcher.shared.handleDisplayReconfig()
+            }
+        }
+
         let err = CGDisplayRegisterReconfigurationCallback(displayReconfigCallback, nil)
         if err == .success {
             reconfigRegistered = true
@@ -435,10 +527,26 @@ final class MonitorWatcher {
 
         setupHIDMonitor()
 
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 20, repeating: .seconds(20), leeway: .seconds(5))
+        timer.setEventHandler {
+            Task { @MainActor in
+                MonitorWatcher.shared.reconcileDriftIfNeeded()
+            }
+        }
+        timer.resume()
+        driftTimer = timer
+
         logMsg("monitor-watcher daemon started")
         syncApps(reason: "startup")
-        CFRunLoopRun()
+        app.run()
 
+        if let observer = screenParamObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenParamObserver = nil
+        }
+        driftTimer?.cancel()
+        driftTimer = nil
         if reconfigRegistered {
             CGDisplayRemoveReconfigurationCallback(displayReconfigCallback, nil)
         }
