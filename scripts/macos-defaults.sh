@@ -82,7 +82,7 @@ GROUP_LABELS=(
   "Hide All Desktop Icons Completely (optional)"
   "Touch ID for sudo (/etc/pam.d/sudo_local) [sudo]"
   "macOS Firewall + Stealth Mode [sudo]"
-  "Developer Power Tuning (pmset: no charger sleep, battery low-power, TTY awake) [sudo]"
+  "Developer Power Tuning (pmset: no charger sleep, battery low-power & no Power Nap, TTY awake) [sudo]"
   "Automatic Stable macOS, Security & App Store Updates [sudo]"
 )
 
@@ -337,6 +337,7 @@ section() {
 apply_group_appearance() {
   section "1. Appearance, Clock, Control Center & Spotlight Clipboard"
   apply_default NSGlobalDomain AppleInterfaceStyle -string "Dark"
+  apply_default NSGlobalDomain AppleFontSmoothing -int 1
   apply_default com.apple.menuextra.clock ShowSeconds -bool true
   apply_default com.apple.menuextra.clock ShowDate -int 0
   apply_default com.apple.menuextra.clock ShowAMPM -bool true
@@ -348,10 +349,10 @@ apply_group_appearance() {
 }
 
 apply_group_window_manager() {
-  section "2. Window Manager & Edge-to-Edge Native Tiling"
+  section "2. Window Manager & Tiling (Option-Drag Tile, No Edge Snag)"
   apply_default com.apple.WindowManager EnableTiledWindowMargins -bool false
-  apply_default com.apple.WindowManager EnableTilingByEdgeDrag -bool true
-  apply_default com.apple.WindowManager EnableTopTilingByEdgeDrag -bool true
+  apply_default com.apple.WindowManager EnableTilingByEdgeDrag -bool false
+  apply_default com.apple.WindowManager EnableTopTilingByEdgeDrag -bool false
   apply_default com.apple.WindowManager EnableTilingOptionAccelerator -bool true
   apply_default com.apple.WindowManager GloballyEnabled -bool false
   apply_default com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
@@ -397,7 +398,7 @@ apply_group_trackpad() {
 apply_group_dock() {
   section "5. Dock, Mission Control, Spaces & Control-Guarded Hot Corners"
   apply_default com.apple.dock autohide -bool true
-  apply_default com.apple.dock autohide-delay -float 0
+  apply_default com.apple.dock autohide-delay -float 0.15
   apply_default com.apple.dock autohide-time-modifier -float 0.15
   apply_default com.apple.dock tilesize -int 72
   apply_default com.apple.dock magnification -bool true
@@ -418,8 +419,10 @@ apply_group_dock() {
   apply_default com.apple.dock wvous-bl-modifier -int 262144
   apply_default com.apple.dock wvous-br-corner -int 14
   apply_default com.apple.dock wvous-br-modifier -int 262144
-  # Keep Hammerspoon running in the menu bar without a Dock icon.
+  # Keep Hammerspoon running in the menu bar without a Dock icon, and keep BetterDisplay auto-updated.
   apply_default org.hammerspoon.Hammerspoon MJShowDockIconKey -bool false
+  apply_default pro.betterdisplay.BetterDisplay SUEnableAutomaticChecks -bool true
+  apply_default pro.betterdisplay.BetterDisplay SUAutomaticallyUpdate -bool true
 }
 
 apply_group_finder() {
@@ -514,7 +517,7 @@ apply_group_power() {
     return 0
   fi
   apply_sudo_cmd pmset -c sleep 0 displaysleep 15
-  apply_sudo_cmd pmset -b lowpowermode 1 displaysleep 5
+  apply_sudo_cmd pmset -b lowpowermode 1 displaysleep 5 powernap 0
   apply_sudo_cmd pmset -a ttyskeepawake 1
 }
 
@@ -608,6 +611,7 @@ Next cozy steps:
      • Keyboard -> Keyboard Shortcuts -> Modifier Keys: remap Caps Lock -> Escape (for Vim)
      • Spotlight -> Search Privacy: exclude heavy project/build folders if needed
      • Battery -> Battery Health: Optimized Battery Charging ON
+     • BetterDisplay (menu bar): Mi Monitor runs 2560x1440 Native @ 100Hz (Mode 52); keep "Start at login" OFF for BetterDisplay, Hammerspoon & LinearMouse (managed by monitor-watcher)
      • General -> Login Items & Extensions + Software Update: keep minimal, Auto Updates ON
      • Apple Account -> iCloud: Passwords, iCloud Drive, Photos, and Find My Mac ON
 EOF

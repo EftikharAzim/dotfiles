@@ -19,7 +19,7 @@ set -Eeuo pipefail
 # ------------------------------------------------------------
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BACKUP_DIR="$HOME/.dotfiles_backup/$(date +%Y%m%d_%H%M%S)_$$"
+BACKUP_DIR="$HOME/.local/state/dotfiles/backups/$(date +%Y%m%d_%H%M%S)_$$"
 
 MACOS_VER="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
 MACOS_ARCH="$(uname -m 2>/dev/null || echo unknown)"
@@ -34,6 +34,7 @@ MACOS_DRY_RUN=false
 DO_PYTHON=false
 DO_SSH_GITHUB=false
 DO_AGENTS=false
+DO_MONITOR_WATCHER=false
 DO_DOCTOR=false
 AUTO_YES=false
 FORCE_INTERACTIVE=false
@@ -104,7 +105,8 @@ Options:
       --python          Install/upgrade latest stable Python via uv
       --ssh-github      Configure SSH key, Keychain, gh CLI auth & SSH remote
       --agents          Clone/update EftikharAzim/agent-skills into ~/.agents
-      --all             Enable --brew, --force links, --macos, and --python
+      --monitor-watcher Build & enable monitor-watcher LaunchAgent (display & mouse lifecycle)
+      --all             Enable --brew, --force links, --macos, --python & --monitor-watcher
       --links-only      Link dotfiles, SSH config, g++-brew & bat cache only
       --doctor          Run read-only post-update / setup health check and exit
   -i, --interactive     Force the top-level interactive setup wizard
@@ -140,12 +142,16 @@ while [[ $# -gt 0 ]]; do
     --agents)
       DO_AGENTS=true
       ;;
+    --monitor-watcher)
+      DO_MONITOR_WATCHER=true
+      ;;
     --all)
       DO_LINKS=true
       FORCE=true
       DO_BREW=true
       DO_MACOS=true
       DO_PYTHON=true
+      DO_MONITOR_WATCHER=true
       EXPLICIT_FORCE=true
       EXPLICIT_LINKS=true
       ;;
@@ -185,6 +191,7 @@ fi
 # ------------------------------------------------------------
 
 LINKS=(
+  "zsh/.zshenv|$HOME/.zshenv"
   "zsh/.zprofile|$HOME/.zprofile"
   "zsh/.zshrc|$HOME/.zshrc"
   "git/.gitconfig|$HOME/.gitconfig"
@@ -306,8 +313,9 @@ print_install_menu() {
   printf '  6. %s Install/upgrade latest stable Python via uv\n' "$(format_mark "$DO_PYTHON")"
   printf '  7. %s Setup SSH key (~/.ssh/id_ed25519) & GitHub CLI auth (gh)\n' "$(format_mark "$DO_SSH_GITHUB")"
   printf '  8. %s Clone/update agent-skills (~/.agents)\n' "$(format_mark "$DO_AGENTS")"
+  printf '  9. %s Install monitor-watcher LaunchAgent (BetterDisplay/Hammerspoon on monitor, LinearMouse on mouse)\n' "$(format_mark "$DO_MONITOR_WATCHER")"
   echo
-  printf '%sActions:%s toggle 1-8, [a]ll, [n]one, [c]ustomize links, [d]octor, [q]uit, or %sEnter%s to run\n' \
+  printf '%sActions:%s toggle 1-9, [a]ll, [n]one, [c]ustomize links, [d]octor, [q]uit, or %sEnter%s to run\n' \
     "$BOLD" "$RESET" "$BOLD" "$RESET"
 }
 
@@ -348,6 +356,7 @@ select_install_steps() {
         DO_PYTHON=true
         DO_SSH_GITHUB=true
         DO_AGENTS=true
+        DO_MONITOR_WATCHER=true
         ;;
       n|N|none|NONE)
         DO_LINKS=false
@@ -358,6 +367,7 @@ select_install_steps() {
         DO_PYTHON=false
         DO_SSH_GITHUB=false
         DO_AGENTS=false
+        DO_MONITOR_WATCHER=false
         ;;
       c|C|customize)
         select_links_interactive
@@ -377,6 +387,7 @@ select_install_steps() {
             6) DO_PYTHON="$(toggle_bool "$DO_PYTHON")" ;;
             7) DO_SSH_GITHUB="$(toggle_bool "$DO_SSH_GITHUB")" ;;
             8) DO_AGENTS="$(toggle_bool "$DO_AGENTS")" ;;
+            9) DO_MONITOR_WATCHER="$(toggle_bool "$DO_MONITOR_WATCHER")" ;;
             *)
               warning "Ignoring unknown option: $tok"
               ;;
@@ -677,6 +688,16 @@ sync_gpp_symlink() {
   fi
 }
 
+ensure_xdg_dirs() {
+  mkdir -p \
+    "$HOME/.local/state/zsh" \
+    "$HOME/.local/state/python" \
+    "$HOME/.local/state/node" \
+    "$HOME/.local/state/sqlite" \
+    "$HOME/.local/state/vim/undo" \
+    "$HOME/.cache/zsh"
+}
+
 build_bat_cache() {
   if command -v bat >/dev/null 2>&1; then
     if bat cache --build >/dev/null 2>&1; then
@@ -810,6 +831,70 @@ setup_agent_skills() {
     git clone --recurse-submodules git@github.com:EftikharAzim/agent-skills.git "$agents_dir"
     success "Cloned ~/.agents"
   fi
+}
+
+setup_monitor_watcher() {
+  local src="$DOTFILES_DIR/scripts/monitor-watcher.swift"
+  local bin="$HOME/.local/bin/monitor-watcher"
+  local state_dir="$HOME/.local/state/monitor-watcher"
+  local log_file="$state_dir/monitor-watcher.log"
+  local agents_dir="$HOME/Library/LaunchAgents"
+  local plist="$agents_dir/com.eftikharazim.monitor-watcher.plist"
+  local uid
+  uid="$(id -u)"
+
+  if [[ ! -f "$src" ]]; then
+    error "Missing monitor-watcher source: $src"
+    return 1
+  fi
+
+  if ! command -v swiftc >/dev/null 2>&1; then
+    warning "swiftc not found; install Xcode Command Line Tools (xcode-select --install) then re-run --monitor-watcher"
+    return 0
+  fi
+
+  mkdir -p "$HOME/.local/bin" "$state_dir" "$agents_dir"
+  info "Compiling native monitor-watcher binary..."
+  swiftc -O -framework AppKit -framework CoreGraphics -framework IOKit "$src" -o "$bin"
+  chmod 755 "$bin"
+  success "Compiled $bin"
+
+  cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.eftikharazim.monitor-watcher</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$bin</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>$log_file</string>
+  <key>StandardErrorPath</key>
+  <string>$log_file</string>
+</dict>
+</plist>
+EOF
+  chmod 644 "$plist"
+
+  if launchctl bootout "gui/$uid/com.eftikharazim.monitor-watcher" 2>/dev/null; then
+    local retries=0
+    while launchctl print "gui/$uid/com.eftikharazim.monitor-watcher" >/dev/null 2>&1 && [[ $retries -lt 25 ]]; do
+      sleep 0.1
+      retries=$((retries + 1))
+    done
+  fi
+  launchctl bootstrap "gui/$uid" "$plist"
+  success "Loaded LaunchAgent: com.eftikharazim.monitor-watcher"
+  info "Tip: disable 'Start/Launch at login' inside BetterDisplay, Hammerspoon, and LinearMouse so only monitor-watcher controls them."
 }
 
 prompt_open_system_settings() {
@@ -966,7 +1051,15 @@ run_doctor() {
     doc_warn "Touch ID for sudo not enabled in /etc/pam.d/sudo_local"
   fi
 
-  # 10. Firewall & Stealth Mode
+  # 10. Firewall, Stealth Mode & FileVault
+  local fv_state=""
+  fv_state="$(fdesetup status 2>/dev/null || true)"
+  if [[ "$fv_state" == *"FileVault is On"* ]]; then
+    doc_ok "FileVault disk encryption ON"
+  else
+    doc_warn "FileVault is OFF (enable in System Settings -> Privacy & Security -> FileVault)"
+  fi
+
   local fw_bin="/usr/libexec/ApplicationFirewall/socketfilterfw"
   if [[ -x "$fw_bin" ]]; then
     local fw_state="" stealth_state=""
@@ -997,6 +1090,35 @@ run_doctor() {
     doc_warn "Auto-update flags incomplete (AutomaticDownload=${sw_dl:-unset}, SplatEnabled=${sw_splat:-unset}, AppStoreAutoUpdate=${app_auto:-unset})"
   fi
 
+  # 12. Extra developer tools & monitor-watcher LaunchAgent
+  if command -v ruff >/dev/null 2>&1; then
+    doc_ok "ruff available: $(ruff --version 2>/dev/null || echo installed)"
+  else
+    doc_warn "ruff not found on PATH (run: uv tool install ruff)"
+  fi
+
+  if [[ -d "/Applications/BetterDisplay.app" ]]; then
+    doc_ok "BetterDisplay installed: /Applications/BetterDisplay.app"
+  else
+    doc_warn "BetterDisplay not installed (run: brew install --cask betterdisplay)"
+  fi
+
+  local mw_bin="$HOME/.local/bin/monitor-watcher"
+  local mw_plist="$HOME/Library/LaunchAgents/com.eftikharazim.monitor-watcher.plist"
+  local uid
+  uid="$(id -u)"
+  if [[ -x "$mw_bin" && -f "$mw_plist" ]]; then
+    if launchctl print "gui/$uid/com.eftikharazim.monitor-watcher" >/dev/null 2>&1; then
+      local mw_status=""
+      mw_status="$("$mw_bin" --status 2>/dev/null || true)"
+      doc_ok "monitor-watcher active (${mw_status:-running})"
+    else
+      doc_warn "monitor-watcher plist exists, but LaunchAgent is not loaded (run: install.sh --monitor-watcher)"
+    fi
+  else
+    doc_warn "monitor-watcher not installed (run: install.sh --monitor-watcher)"
+  fi
+
   echo
   printf '%sDoctor summary:%s %d passed, %d attention item(s)\n' "$BOLD" "$RESET" "$ok_count" "$warn_count"
 }
@@ -1012,12 +1134,12 @@ main() {
   fi
 
   if [[ "$FORCE_INTERACTIVE" == true ]] || {
-    [[ "$AUTO_YES" == false && "$LINKS_ONLY" == false && "$MACOS_DRY_RUN" == false && "$DO_BREW" == false && "$DO_BREW_EXTRAS" == false && "$DO_MACOS" == false && "$DO_PYTHON" == false && "$DO_SSH_GITHUB" == false && "$DO_AGENTS" == false && -t 0 && -t 1 ]]
+    [[ "$AUTO_YES" == false && "$LINKS_ONLY" == false && "$MACOS_DRY_RUN" == false && "$DO_BREW" == false && "$DO_BREW_EXTRAS" == false && "$DO_MACOS" == false && "$DO_PYTHON" == false && "$DO_SSH_GITHUB" == false && "$DO_AGENTS" == false && "$DO_MONITOR_WATCHER" == false && -t 0 && -t 1 ]]
   }; then
     select_install_steps
   fi
 
-  if [[ "$DO_BREW" == false && "$DO_BREW_EXTRAS" == false && "$DO_LINKS" == false && "$DO_MACOS" == false && "$MACOS_DRY_RUN" == false && "$DO_PYTHON" == false && "$DO_SSH_GITHUB" == false && "$DO_AGENTS" == false ]]; then
+  if [[ "$DO_BREW" == false && "$DO_BREW_EXTRAS" == false && "$DO_LINKS" == false && "$DO_MACOS" == false && "$MACOS_DRY_RUN" == false && "$DO_PYTHON" == false && "$DO_SSH_GITHUB" == false && "$DO_AGENTS" == false && "$DO_MONITOR_WATCHER" == false ]]; then
     echo
     info "Nothing selected. Exiting."
     exit 0
@@ -1059,7 +1181,8 @@ main() {
     fi
 
     echo
-    info "Updating compiler symlink & optional caches..."
+    info "Creating XDG directories, compiler symlink & optional caches..."
+    ensure_xdg_dirs
     sync_gpp_symlink
     build_bat_cache
   fi
@@ -1094,6 +1217,12 @@ main() {
     echo
     info "Setting up agent-skills (~/.agents)..."
     setup_agent_skills
+  fi
+
+  if [[ "$DO_MONITOR_WATCHER" == true ]]; then
+    echo
+    info "Installing monitor-watcher LaunchAgent..."
+    setup_monitor_watcher
   fi
 
   if [[ "$DO_MACOS" == true && "$AUTO_YES" == false && -t 0 && -t 1 ]]; then

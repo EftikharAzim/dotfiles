@@ -3,7 +3,7 @@
   "workbench.colorTheme": "Solarized Light",
   "editor.fontFamily": "JetBrainsMono Nerd Font Mono, Menlo, monospace",
   "editor.fontLigatures": true,
-  "terminal.integrated.fontFamily": "JetBrainsMono Nerd Font Mono",
+  "terminal.integrated.fontFamily": "JetBrainsMono Nerd Font, Menlo, monospace",
   "terminal.integrated.enableMultiLinePasteWarning": "never",
   "files.trimTrailingWhitespace": true,
   "files.insertFinalNewline": true,

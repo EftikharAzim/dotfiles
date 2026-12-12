@@ -15,17 +15,18 @@ Minimal, modern macOS developer setup tuned for an **8 GB MacBook Air M1**: no O
 | Path | Target | Purpose |
 | :--- | :--- | :--- |
 | `Brewfile` | Homebrew | Core CLI (`jq`, `rg`, `fd`, `fzf`), `uv`, Node 26 LTS, Homebrew GCC, essential apps (+ commented optionals) |
-| `install.sh` | Runner | Full 8-step interactive setup wizard & `--doctor` health checker (`--all`, `--brew`, `--brew-extras`, `--macos`, `--python`, `--ssh-github`, `--agents`, `--links-only`, `--yes`) |
-| `zsh/.zprofile`, `zsh/.zshrc` | `~/.zprofile`, `~/.zshrc` | Homebrew login setup, zero-fork cached completion, Starship, `fzf`/`fd`/`bat`/`eza`, `zoxide`, `awake`, `mac-update`, `mac-doctor` |
+| `install.sh` | Runner | Full 9-step interactive setup wizard & `--doctor` health checker (`--all`, `--brew`, `--brew-extras`, `--macos`, `--python`, `--ssh-github`, `--agents`, `--monitor-watcher`, `--links-only`, `--yes`) |
+| `zsh/.zshenv`, `zsh/.zprofile`, `zsh/.zshrc` | `~/.zshenv`, `~/.zprofile`, `~/.zshrc` | XDG Base Directory clutter prevention, Homebrew login setup, zero-fork cached completion, Starship, `fzf`/`fd`/`bat`/`eza`, `zoxide`, `awake`, `mac-update`, `mac-doctor` |
 | `git/.gitconfig`, `git/.gitignore_global` | `~/.gitconfig`, `~/.gitignore_global` | Git + `delta` (Catppuccin Mocha), `vim` editor, `zdiff3`, `updateRefs`, `gh` auth helper, OS ignores |
-| `config/starship.toml` | `~/.config/starship.toml` | Clean 2-line Catppuccin Mocha terminal prompt |
+| `config/starship.toml` | `~/.config/starship.toml` | Universal 2-line adaptive prompt (works in Ghostty, VS Code, Antigravity & SSH) |
 | `config/ghostty/config` | `~/.config/ghostty/config` | Native GPU terminal config (tabs titlebar, left Option-as-Alt, SSH terminfo) |
 | `config/linearmouse/linearmouse.json` | `~/.config/linearmouse/linearmouse.json` | Logitech mouse scroll, pointer speed, and button settings |
 | `config/delta/`, `config/bat/` | `~/.config/{delta,bat}/` | Catppuccin Mocha syntax & diff themes |
 | `ssh/config` | `~/.ssh/config` | GitHub over port `443` (`ssh.github.com`) |
 | `vim/.vimrc` | `~/.vimrc` | Fast zero-plugin Vim config |
 | `vscode/settings.json` | `~/Library/Application Support/Code/User/settings.json` | Clean VS Code defaults + version-agnostic `~/.local/bin/g++-brew` compiler path |
-| `hammerspoon/init.lua` | `~/.hammerspoon/init.lua` | Battery-friendly multi-monitor Focus Follows Mouse |
+| `hammerspoon/init.lua` | `~/.hammerspoon/init.lua` | Multi-monitor Focus Follows Mouse + window throw, app-jump & paste hotkeys |
+| `scripts/monitor-watcher.swift` | `~/.local/bin/monitor-watcher` | Native LaunchAgent: runs BetterDisplay & Hammerspoon on external display, LinearMouse on external/BT mouse |
 | `scripts/macos-defaults.sh` | Interactive script | 13-group interactive macOS developer settings selector (`--dry-run`, `--all`, `--only`, `--no-sudo`, `[p]review`) |
 | `scripts/mac-cleanup.sh` | `~/.local/bin/mac-cleanup.sh` | Safe dry-run-by-default developer cache cleaner |
 
@@ -33,21 +34,30 @@ Minimal, modern macOS developer setup tuned for an **8 GB MacBook Air M1**: no O
 
 ## Why Each File Exists (Plain-English Guide)
 
-- **`Brewfile` (Your Software Shopping List):** Lists every essential CLI tool and desktop app (Python via `uv`, Node, Homebrew `gcc`, Ghostty, VS Code, Antigravity, Obsidian, Hammerspoon, LinearMouse, LocalSend) so one command (`brew bundle`) reinstalls your machine cleanly, and `mac-update` keeps them all updated together. Extra tools (`go`, `dotnet@10`, `lazygit`, `btop`, `orbstack`, `stats`, `ffmpeg`, `yt-dlp`) stay commented out so you start with zero bloat and only install what you need later.
-- **`install.sh` (The Full Interactive Wizard & `--doctor`):** Launches an 8-step interactive wizard on a terminal covering symlink selection (`[c]ustomize links`), `--force` backup/replace, core `Brewfile` + interactive optional tool picker (`--brew-extras`), 13-group macOS settings checklist, latest stable Python via `uv`, SSH key/GitHub CLI auth, and `~/.agents` restore — plus a read-only `[d]octor` (`--doctor`) health check and `--all` / `--links-only` / `--yes` flags. Maintains `~/.local/bin/g++-brew` and **copies** `ssh/config` with strict `600` permissions.
-- **`zsh/.zprofile` vs `zsh/.zshrc` (Two Shell Startup Files):**
+- **`Brewfile` (Your Software Shopping List):** Lists every essential CLI tool and desktop app (Python via `uv`, Node, Homebrew `gcc`, Ghostty, VS Code, Antigravity, Obsidian, Hammerspoon, LinearMouse, BetterDisplay, LocalSend) so one command (`brew bundle`) reinstalls your machine cleanly, and `mac-update` keeps them all updated together. Extra tools (`go`, `dotnet@10`, `lazygit`, `btop`, `orbstack`, `stats`, `ffmpeg`, `yt-dlp`) stay commented out so you start with zero bloat and only install what you need later.
+- **`install.sh` (The Full Interactive Wizard & `--doctor`):** Launches a 9-step interactive wizard on a terminal covering symlink selection (`[c]ustomize links`), `--force` backup/replace (saved cleanly under `~/.local/state/dotfiles/backups/`), core `Brewfile` + interactive optional tool picker (`--brew-extras`), 13-group macOS settings checklist, latest stable Python via `uv`, SSH key/GitHub CLI auth, `~/.agents` restore, and the native `monitor-watcher` LaunchAgent — plus a read-only `[d]octor` (`--doctor`) health check and `--all` / `--links-only` / `--yes` flags. Maintains `~/.local/bin/g++-brew` and **copies** `ssh/config` with strict `600` permissions.
+- **`zsh/.zshenv`, `zsh/.zprofile`, `zsh/.zshrc` (Clean Three-File Zsh Startup):**
+  - `.zshenv` sets XDG Base Directory variables (`XDG_*_HOME`), disables Terminal.app `~/.zsh_sessions`, and redirects `less`, `python`, `node`, `sqlite`, `npm`, and `go` history/caches out of `$HOME`.
   - `.zprofile` runs once when a login shell starts — its only job is putting Apple Silicon Homebrew (`/opt/homebrew/bin`) onto `PATH`.
-  - `.zshrc` runs every time you open a terminal tab — it sets up your history, 24h-cached Tab autocomplete, `Starship` prompt, smart directory jumping (`zoxide`), fuzzy search (`fzf` + `fd`), nicer `ls`/`cat` (`eza`/`bat`), `awake` (keeps Mac awake without an extra app), `mac-update`, and `mac-doctor`.
+  - `.zshrc` runs every time you open a terminal tab — storing shell history in `~/.local/state/zsh/history` and `zcompdump` in `~/.cache/zsh/zcompdump`, plus setting up `Starship` prompt, `zoxide`, `fzf` + `fd`, `eza`/`bat`, `cpprun`/`cpp-pch` (fast C++ CP runner with versioned `<bits/stdc++.h>` PCH), `awake`, `mac-update`, and `mac-doctor`.
 - **`git/.gitconfig` & `git/.gitignore_global`:** Stores your Git author identity, lightweight `vim` commit editor, modern defaults (`pull.rebase = true`, `rebase.updateRefs = true`, `push.autoSetupRemote = true`, `rerere`, `zdiff3` 3-way conflict view, semver `tag.sort`), `delta` colorized diffs, `gh` HTTPS auth integration, and global macOS junk ignores (`.DS_Store`, `*.swp`) so you never accidentally commit them.
-- **`config/starship.toml`:** Configures a clean 2-line prompt bar — showing your folder, Git branch/status, active language version (Python/Node/Go/C), time, and command duration on line 1 while leaving full width for typing on a 13" screen.
+- **`config/starship.toml`:** Universal 2-line adaptive prompt using semantic ANSI colors and clean Unicode symbols — works identically in Ghostty (Catppuccin Mocha), VS Code (Solarized Light), Antigravity, Apple Terminal, and SSH without Powerline seams or Nerd Font glitches, showing directory, Git branch/state/status, active language versions, Docker/direnv, command duration, exit codes, background jobs, and sudo status.
 - **`config/delta/catppuccin.gitconfig` & `config/bat/themes/Catppuccin Mocha.tmTheme`:** Matching **Catppuccin Mocha** color palettes used by `delta` (for readable `git diff`) and `bat` (for syntax-highlighted file previews and `man` pages).
 - **`config/ghostty/config`:** Tells Ghostty to use JetBrainsMono Nerd Font, Catppuccin Mocha colors, integrated tab titlebar, left `Option` as `Alt` (for terminal/fzf shortcuts while keeping right `Option` for macOS symbols), copy-on-select, and SSH terminfo forwarding.
 - **`config/linearmouse/linearmouse.json`:** Preserves your Logitech mouse reverse vertical scroll, high-resolution wheel, pointer speed, middle-click auto-scroll, and back/forward buttons across resets.
-- **`ssh/config`:** Routes `git@github.com` over **port 443 (`ssh.github.com`)** with `IdentitiesOnly yes`, plus global Keychain + `ServerAliveInterval` defaults. Contains **zero secret keys** (you generate a fresh `id_ed25519` key after reset).
+- **`ssh/config`:** Routes `git@github.com` over **port 443 (`ssh.github.com`)** with `IdentitiesOnly yes`, plus global Keychain, `ControlMaster` connection reuse, and `ServerAliveInterval` defaults. Contains **zero secret keys** (you generate a fresh `id_ed25519` key after reset).
 - **`vim/.vimrc`:** Makes terminal `vim` cozy and fast for quick config/commit edits (line numbers, system clipboard, mouse support, smart search, persistent undo, 4-space indent) with **zero plugins** so it launches instantly.
 - **`vscode/settings.json`:** Restores your VS Code theme (`Solarized Light`), Nerd Font, low-RAM watcher/search excludes, and C++ defaults pointing to `~/.local/bin/g++-brew` so GCC upgrades never break IntelliSense.
-- **`hammerspoon/init.lua`:** Custom Focus Follows Mouse script: when you plug into an external monitor and move the pointer across screens, focus follows automatically without clicking — and stays idle on 1 screen to save M1 battery.
-- **`scripts/macos-defaults.sh`:** Update-proof 13-group interactive selector for macOS developer preferences (detects OS dynamically with best-effort per-setting resilience) — covering Appearance & Spotlight Clipboard, Window Manager edge-to-edge tiling, Keyboard + `Ctrl+Cmd` window drag, Trackpad & Mouse, Dock/Spaces/Hot Corners, Finder & `.DS_Store` hygiene, Screenshots, optional `F1–F12` / `CreateDesktop`, and optional `[sudo]` groups (Touch ID for `sudo`, Firewall + Stealth Mode, `pmset` power tuning, and `software_update` automatic stable macOS/Security/App Store updates). Supports `[p]review`, `--dry-run`, `--all`, `--only`, `--no-sudo`, `--yes`, and `--list`.
+- **`hammerspoon/init.lua`:** Custom Focus Follows Mouse + productivity hotkeys: smoothly moves focus across monitors using zero synchronous Accessibility IPC during window drags, plus window throw (`⌃⌥⌘ ↑/↓`), direct app-jumps (`⌃⌥ G/V/A/C/O`), and paste-as-keystrokes (`⌃⌥⌘ V`), with commented extras for window resizing, cursor warp, desk layout, and auto-mute on unplug.
+- **`scripts/monitor-watcher.swift`:** Event-driven LaunchAgent (`com.eftikharazim.monitor-watcher`, 0% idle CPU) combining `CGDisplayRegisterReconfigurationCallback` and `IOKit` registry notifications: automatically starts **BetterDisplay** & **Hammerspoon** when an external monitor connects and **LinearMouse** when an external/Bluetooth mouse connects, and gracefully quits each when disconnected — so none of them run at login or in the background when unused.
+  - **Recommended Mi Monitor (`2560×1440`) settings:** runs at `2560×1440 Native @ 100Hz 10bpc` (Mode `52`) for crisp 1:1 sharpness, full workspace, and lowest GPU/RAM footprint on 8 GB M1. Switch scaling anytime via `betterdisplaycli`:
+    ```bash
+    betterdisplaycli get -name="Mi Monitor" -displayModeList              # find mode number
+    betterdisplaycli set -name="Mi Monitor" -displayModeNumber=52         # 2560x1440 Native 100Hz (default)
+    betterdisplaycli set -name="Mi Monitor" -displayModeNumber=79         # 2560x1440 HiDPI 100Hz (5K->1440p)
+    betterdisplaycli set -name="Mi Monitor" -displayModeNumber=76         # 2048x1152 HiDPI 100Hz (larger UI)
+    ```
+- **`scripts/macos-defaults.sh`:** Update-proof 13-group interactive selector for macOS developer preferences (detects OS dynamically with best-effort per-setting resilience) — covering Appearance & external-monitor font smoothing, Window Manager (`⌥`-drag tiling with edge-drag snag disabled for multi-monitor dragging), Keyboard + `Ctrl+Cmd` window drag, Trackpad & Mouse, Dock/Spaces/Hot Corners, Finder & `.DS_Store` hygiene, Screenshots, optional `F1–F12` / `CreateDesktop`, and optional `[sudo]` groups (Touch ID for `sudo`, Firewall + Stealth Mode, `pmset` power tuning, and `software_update` automatic stable macOS/Security/App Store updates). Supports `[p]review`, `--dry-run`, `--all`, `--only`, `--no-sudo`, `--yes`, and `--list`.
 - **`scripts/mac-cleanup.sh`:** Safe, dry-run-by-default cache cleaner for macOS (`~/.local/bin/mac-cleanup.sh`) to run quarterly so "System Data" never balloons again.
 
 ---
@@ -66,7 +76,7 @@ eval "$(/opt/homebrew/bin/brew shellenv zsh)"
 git clone https://github.com/EftikharAzim/dotfiles.git ~/dotfiles
 ~/dotfiles/install.sh
 ```
-The 8-step interactive wizard lets you toggle dotfile symlinks (`[c]ustomize links`), `--force` backup/replace, core `Brewfile` + optional Homebrew tools picker, the 13-group macOS settings checklist, latest stable `uv` Python, SSH key + `gh auth login`, and `~/.agents` restore — or run `[d]octor` anytime.
+The 9-step interactive wizard lets you toggle dotfile symlinks (`[c]ustomize links`), `--force` backup/replace, core `Brewfile` + optional Homebrew tools picker, the 13-group macOS settings checklist, latest stable `uv` Python, SSH key + `gh auth login`, `~/.agents` restore, and the `monitor-watcher` LaunchAgent — or run `[d]octor` anytime.
 
 For one-shot non-interactive fresh setup:
 ```bash
@@ -116,8 +126,30 @@ git clone --recurse-submodules git@github.com:EftikharAzim/agent-skills.git ~/.a
 - **Keyboard → Keyboard Shortcuts → Modifier Keys:** remap **Caps Lock → Escape** *(great for Vim)*
 - **Spotlight → Search Privacy:** exclude heavy project/build folders if needed
 - **Battery → Battery Health:** **Optimized Battery Charging** ON
+- **BetterDisplay / Hammerspoon / LinearMouse:** turn **OFF** built-in "Start/Launch at login" inside each app (and remove from *Login Items*) so `monitor-watcher` manages their lifecycle automatically
+- **Focus:** create a **Coding Focus** mode that auto-enables when Ghostty or VS Code is open
 - **General → Login Items & Extensions:** keep minimal
 - **Apple Account → iCloud:** Passwords, iCloud Drive, Photos, and Find My Mac ON
+
+---
+
+## Hammerspoon Shortcuts & Daily Developer Productivity Cheat Sheet
+
+### Hammerspoon Hotkeys *(active whenever an external monitor is connected)*
+| Shortcut | Action |
+| :--- | :--- |
+| `⌃⌥⌘ ↑` / `↓` | Throw focused window to the north/south monitor |
+| `⌃⌥ G` / `V` / `A` / `C` / `O` | Jump straight to Ghostty / VS Code / Antigravity / Chrome / Obsidian |
+| `⌃⌥⌘ V` | Paste clipboard as keystrokes (bypasses paste-blocked fields) |
+| `⌃⌥⌘ R` / `T` / `D` / `C` | Reload config / Toggle FFM / Show debug state / Clear focus memory |
+
+*(Commented optional blocks in `hammerspoon/init.lua`: `⌃⌥⌘ 0/F/←/→` resize/center, `⌃⌥⌘ M` cursor warp, `⌃⌥⌘ 1` coding desk layout, auto-mute on unplug.)*
+
+### Shell, Ghostty & 8 GB M1 Workflow
+- **Fast navigation & fuzzy search:** `z <part>` / `zi` (`zoxide`), `Ctrl+R` (history), `Ctrl+T` (files with `bat` preview), `Left-⌥ + C` (directory tree jump), plus `rgi` (interactive `rg` + `fzf`), `gcb` (fuzzy branch switch), `ports`/`killport`, and `tmp` (scratch dir).
+- **C++ & Python speedups:** `cpp-pch` + `cpprun file.cpp` (zero `a.out` clutter in `~/.cache/cpprun`), `uvx <tool>` for ephemeral CLIs, `ruff check --fix . && ruff format .`.
+- **Ghostty splits:** `⌘D` (vertical split), `⌘⇧D` (horizontal split), `⌘⌥Arrows` (switch pane), `⌘⇧Enter` (zoom pane).
+- **8 GB M1 RAM discipline:** Enable **Chrome Memory Saver = Maximum** (`chrome://settings/performance`), use Safari for passive reading/videos, use `⌃⌘ + drag` anywhere to move windows, and `⌥ + drag` when you want snap-tiling.
 
 ---
 

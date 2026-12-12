@@ -30,7 +30,7 @@
       "pointer" : {
         "acceleration" : "unset",
         "disableAcceleration" : false,
-        "speed" : 0.1288
+        "speed" : 0.138
       },
       "scrolling" : {
         "modifiers" : {

@@ -1,10 +1,16 @@
 -- ============================================
--- HAMMERSPOON FFM: Focus Follows Mouse
--- Optimized for performance, memory efficiency, and battery life
+-- HAMMERSPOON FFM: Focus Follows Mouse + Productivity Hotkeys
+-- Optimized for performance, memory efficiency, and battery life.
+-- Managed automatically by `monitor-watcher` (runs only when an external
+-- monitor is connected; stopped on battery with built-in screen only).
 --
--- Hotkeys (see CONFIG.hotkeys):
---   ⌃⌥⌘ R  reload config      ⌃⌥⌘ T  toggle FFM on/off
---   ⌃⌥⌘ D  show debug state   ⌃⌥⌘ C  clear focus memory
+-- Active Hotkeys:
+--   ⌃⌥⌘ R     reload config       ⌃⌥⌘ T   toggle FFM on/off
+--   ⌃⌥⌘ D     show debug state    ⌃⌥⌘ C   clear focus memory
+--   ⌃⌥⌘ ↑/↓   throw window to north/south monitor
+--   ⌃⌥⌘ V     paste clipboard as keystrokes (bypasses paste-blocked inputs)
+--   ⌃⌥ G/V/A/C/O  jump to Ghostty / VS Code / Antigravity / Chrome / Obsidian
+--
 -- Set CONFIG.debugConsole = true for verbose logging in the Hammerspoon console.
 -- Requires Hammerspoon to have Accessibility permission
 -- (System Settings → Privacy & Security → Accessibility).
@@ -29,7 +35,7 @@ local CONFIG = {
     maxScreenMemory = 5,             -- Limit focus memory to prevent unbounded growth
     dragDebounceSeconds = 0.3,       -- Wait after cross-screen drag before focusing
     dragEndDetectSeconds = 0.1,      -- Settle time after mouse-up before treating drag as ended
-    clickCooldownSeconds = 0.4,      -- Defer FFM briefly after mouse click
+    clickCooldownSeconds = 0.2,      -- Defer FFM briefly after mouse click
     persistEnabled = true,           -- Remember on/off state across reloads (hs.settings)
 
     -- Alert durations (seconds)
@@ -48,10 +54,14 @@ local CONFIG = {
 
     excludeApps = {
         "Alfred",
+        "Apps",
+        "Dock",
         "Raycast",
         "Spotlight",
         "Notification Center",
         "Control Center",
+        "BetterDisplay",
+        "LinearMouse",
     }
 }
 
@@ -336,6 +346,16 @@ end
 
 -- Request focus in priority order. The timer separately confirms activation.
 local function focusWindowOnScreen(sc, prioritizeCursor, failedIds)
+    -- Never steal focus while a transient overlay/launcher (Apps, Spotlight,
+    -- BetterDisplay popover, Control Center, etc.) is frontmost on any monitor.
+    local okFront, frontApp = pcall(application.frontmostApplication)
+    if okFront and frontApp and isExcludedApp(frontApp:name()) then
+        if CONFIG.debugConsole then
+            log("Skipping focus - excluded frontmost app (" .. tostring(frontApp:name()) .. ") is active")
+        end
+        return nil, true
+    end
+
     -- Don't steal focus from fullscreen windows or active excluded overlays on this screen.
     local scId = screenId(sc)
     local okCurrent, skipReason, currentWin = pcall(function()
@@ -368,7 +388,7 @@ local function focusWindowOnScreen(sc, prioritizeCursor, failedIds)
         end
         return nil, true
     end
-    local currentWinId = (not prioritizeCursor) and okCurrent and windowId(currentWin) or nil
+    local currentWinId = okCurrent and windowId(currentWin) or nil
     local rememberedId = windowId(state.lastFocusedWindow[scId])
     local remembered
     for _, candidate in ipairs(validWindows) do
@@ -498,7 +518,11 @@ local function handleScreenChange(cur, source)
     if not cur or screensEqual(cur, state.lastScreen) then return end
 
     local prevScreen = state.lastScreen
-    rememberScreenFocus(prevScreen)
+    if prevScreen then
+        timer.doAfter(0, function()
+            rememberScreenFocus(prevScreen)
+        end)
+    end
     updateLastScreen(cur)
     local elapsed = nowSeconds() - state.lastClickTime
     if elapsed < CONFIG.clickCooldownSeconds then
@@ -519,29 +543,8 @@ local function handleScreenChange(cur, source)
     scheduleFocus(cur, false)
 end
 
--- Handle drag movement: always flag dragging, defer focus to drag end.
--- Not subject to the click cooldown, because a drag legitimately starts
--- with a mouse-down (so its lastClickTime would otherwise swallow it).
-local function handleDrag(cur)
-    cancelFocus()
-    cancelDragEnd()
-    if not state.isDragging then
-        state.isDragging = true
-        if not state.dragStartScreen then
-            state.dragStartScreen = state.lastScreen or cur
-        end
-    end
-    if cur and not screensEqual(cur, state.lastScreen) then
-        rememberScreenFocus(state.lastScreen)
-        if CONFIG.debugConsole then
-            log(string.format("Drag screen change: %s -> %s",
-                screenId(state.lastScreen), screenId(cur)))
-        end
-        updateLastScreen(cur)
-    end
-end
-
--- Handle drag end: only focus under cursor if the drag actually crossed monitors
+-- Handle drag end: keep focus on the dragged window if it settled on the target
+-- monitor; otherwise fall back to focusing the window under the cursor.
 local function onDragEnd()
     if state.enabled and state.isDragging and not mouseButtonsDown() then
         local startScreen = state.dragStartScreen
@@ -551,11 +554,19 @@ local function onDragEnd()
         updateLastScreen(cur)
 
         if cur and startScreen and not screensEqual(cur, startScreen) then
-            if CONFIG.debugConsole then
-                log("Cross-screen drag ended, focusing window under cursor")
+            local okFocus, focused = pcall(window.focusedWindow)
+            if okFocus and focused and isCandidate(focused, cur) then
+                rememberWindow(screenId(cur), focused)
+                if CONFIG.debugConsole then
+                    log("Cross-screen drag ended; keeping focus on " .. appName(focused))
+                end
+            else
+                if CONFIG.debugConsole then
+                    log("Cross-screen drag ended, focusing window under cursor")
+                end
+                -- Use longer debounce for drag to let window settle
+                scheduleFocus(cur, true, CONFIG.dragDebounceSeconds)
             end
-            -- Use longer debounce for drag to let window settle
-            scheduleFocus(cur, true, CONFIG.dragDebounceSeconds)
         elseif CONFIG.debugConsole then
             log("Same-screen drag ended, skipping FFM")
         end
@@ -601,17 +612,19 @@ local function createMouseWatcher()
             updateLastScreen(cur)
             return false  -- Don't block the click
 
-        -- Detect drag events
+        -- Detect drag events without synchronous AX/screen lookups inside the tap
         elseif eventType == types.leftMouseDragged or
                eventType == types.rightMouseDragged or
                eventType == types.otherMouseDragged then
-            if state.isDragging and not state.focusTimer and not state.dragEndTimer and state.lastScreenFrame then
-                local pos = (e.location and e:location()) or mouse.absolutePosition()
-                if pointInScreenFrame(pos, state.lastScreenFrame) then
-                    return false
+            if not state.isDragging then
+                state.isDragging = true
+                cancelFocus()
+                cancelDragEnd()
+                if not state.dragStartScreen then
+                    state.dragStartScreen = state.lastScreen
                 end
             end
-            handleDrag(mouse.getCurrentScreen())
+            return false
 
         -- Detect drag end
         elseif eventType == types.leftMouseUp or
@@ -1115,3 +1128,111 @@ hotkey.bind(HK.mods, HK.clearMemory, function()
         log("Focus memory cleared")
     end
 end)
+
+-- ============================================
+-- ENABLED PRODUCTIVITY HOTKEYS
+-- ============================================
+
+-- 1. Throw focused window between monitors (⌃⌥⌘ ↑ / ⌃⌥⌘ ↓)
+local function moveFocusedWindowToScreen(direction)
+    local win = window.focusedWindow()
+    if not win then return end
+    local cur = win:screen()
+    if not cur then return end
+
+    local target = (direction == "up")
+        and (cur:toNorth() or cur:next())
+        or (cur:toSouth() or cur:previous())
+    if not target or screensEqual(target, cur) then return end
+
+    win:moveToScreen(target, false, true, 0)
+    rememberWindow(screenId(target), win)
+    win:focus()
+    updateLastScreen(mouse.getCurrentScreen())
+end
+
+hotkey.bind(HK.mods, "up", function() moveFocusedWindowToScreen("up") end)
+hotkey.bind(HK.mods, "down", function() moveFocusedWindowToScreen("down") end)
+
+-- 5. Direct App-Jump Hotkeys (⌃⌥ + letter)
+local function jumpToApp(appNameToFocus)
+    application.launchOrFocus(appNameToFocus)
+    timer.doAfter(0.05, function()
+        local ok, focused = pcall(window.focusedWindow)
+        if ok and focused then
+            recordFocusedWindow(focused, "hotkey")
+        end
+    end)
+end
+
+local APP_JUMP_BINDINGS = {
+    { key = "g", app = "Ghostty" },
+    { key = "v", app = "Visual Studio Code" },
+    { key = "a", app = "Antigravity" },
+    { key = "c", app = "Google Chrome" },
+    { key = "o", app = "Obsidian" },
+}
+
+for _, binding in ipairs(APP_JUMP_BINDINGS) do
+    hotkey.bind({"ctrl", "alt"}, binding.key, function()
+        jumpToApp(binding.app)
+    end)
+end
+
+-- 7. Paste-as-Keystrokes (⌃⌥⌘ V) — bypasses paste-blocked password/confirm fields
+hotkey.bind(HK.mods, "v", function()
+    local text = hs.pasteboard.getContents()
+    if text and #text > 0 then
+        eventtap.keyStrokes(text)
+    end
+end)
+
+-- ============================================
+-- OPTIONAL EXTRAS (Uncomment any block below to enable, then ⌃⌥⌘ R to reload)
+-- ============================================
+
+-- -- 2. Center & Resize for 27" Monitor (⌃⌥⌘ 0 / F / ← / →)
+-- local function resizeFocusedUnit(unitRect)
+--     local win = window.focusedWindow()
+--     if win then win:moveToUnit(unitRect, 0) end
+-- end
+-- hotkey.bind(HK.mods, "0", function() resizeFocusedUnit({ x = 0.10, y = 0.06, w = 0.80, h = 0.88 }) end)
+-- hotkey.bind(HK.mods, "f", function() resizeFocusedUnit({ x = 0, y = 0, w = 1, h = 1 }) end)
+-- hotkey.bind(HK.mods, "left", function() resizeFocusedUnit({ x = 0, y = 0, w = 0.5, h = 1 }) end)
+-- hotkey.bind(HK.mods, "right", function() resizeFocusedUnit({ x = 0.5, y = 0, w = 0.5, h = 1 }) end)
+
+-- -- 3. Warp Mouse Cursor to Center of Other Monitor (⌃⌥⌘ M)
+-- hotkey.bind(HK.mods, "m", function()
+--     local cur = mouse.getCurrentScreen()
+--     local nextScreen = cur and cur:next()
+--     if not nextScreen or screensEqual(cur, nextScreen) then return end
+--     local f = nextScreen:frame()
+--     mouse.absolutePosition({ x = f.x + f.w / 2, y = f.y + f.h / 2 })
+--     handleScreenChange(nextScreen, "warp")
+-- end)
+
+-- -- 4. One-Key "Coding Desk Layout" (⌃⌥⌘ 1)
+-- -- Snaps VS Code full on external screen, Ghostty + Chrome side-by-side on built-in screen.
+-- hotkey.bind(HK.mods, "1", function()
+--     local builtin = screen.find("Built-in") or screen.primaryScreen()
+--     local external = nil
+--     for _, s in ipairs(screen.allScreens()) do
+--         if not screensEqual(s, builtin) then external = s; break end
+--     end
+--     if not external then return end
+--     hs.layout.apply({
+--         { "Visual Studio Code", nil, external, hs.layout.maximized, nil, nil },
+--         { "Ghostty",            nil, builtin,  hs.layout.left50,    nil, nil },
+--         { "Google Chrome",      nil, builtin,  hs.layout.right50,   nil, nil },
+--     })
+-- end)
+
+-- -- 6. Auto-Mute Built-in Speakers When External Monitor Unplugs
+-- local muteOnUnplugWatcher = screen.watcher.new(function()
+--     if not hasMultipleScreens() then
+--         local dev = hs.audiodevice.defaultOutputDevice()
+--         if dev and dev:name():match("MacBook") then
+--             dev:setMuted(true)
+--         end
+--     end
+-- end):start()

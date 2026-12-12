@@ -31,13 +31,15 @@ set autoindent smartindent
 set ignorecase smartcase
 set incsearch hlsearch
 
-" Persistent undo without swap/backup clutter
+" Persistent undo & viminfo in XDG_STATE_HOME (keeps $HOME clean)
 set noswapfile nobackup nowritebackup
 set undofile
-set undodir=~/.vim/undodir
-if !isdirectory(expand(&undodir))
-  call mkdir(expand(&undodir), 'p')
+let s:vim_state = empty($XDG_STATE_HOME) ? expand('~/.local/state/vim') : $XDG_STATE_HOME . '/vim'
+if !isdirectory(s:vim_state . '/undo')
+  call mkdir(s:vim_state . '/undo', 'p')
 endif
+let &undodir = s:vim_state . '/undo'
+let &viminfofile = s:vim_state . '/viminfo'
 
 " Completion
 set wildmenu

@@ -349,6 +349,33 @@ if [ -d "$HOME/Library/Caches/vscode-cpptools" ]; then
     fi
 fi
 
+# cpprun compiled binaries (preserve precompiled <bits/stdc++.h> PCH under pch/)
+if [ -d "$HOME/.cache/cpprun" ]; then
+    note_handled "cpprun"
+    cpprun_kb=0
+    cpprun_n=0
+    for f in "$HOME/.cache/cpprun"/*; do
+        [ -f "$f" ] || continue
+        cpprun_kb=$((cpprun_kb + $(size_kb "$f")))
+        cpprun_n=$((cpprun_n + 1))
+    done
+    if [ "$cpprun_n" -gt 0 ]; then
+        TOTAL_KB=$((TOTAL_KB + cpprun_kb))
+        if [ "$APPLY" -eq 1 ]; then
+            cpprun_ok=1
+            for f in "$HOME/.cache/cpprun"/*; do
+                [ -f "$f" ] || continue
+                safe_remove "$f" || cpprun_ok=0
+            done
+            if [ "$cpprun_ok" -eq 1 ]; then
+                printf '  removed     %-42s %8s\n' "cpprun binaries ($cpprun_n file(s), kept pch/)" "$(human_kb "$cpprun_kb")"
+            fi
+        else
+            printf '  would free  %-42s %8s\n' "cpprun binaries ($cpprun_n file(s), kept pch/)" "$(human_kb "$cpprun_kb")"
+        fi
+    fi
+fi
+
 # ─── 3. Puppeteer / Playwright browser downloads ─────────────────────────────
 # These pin a browser build per version; old versions accumulate silently and
 # are re-downloaded on demand. Keep the most recently used build, drop the rest.

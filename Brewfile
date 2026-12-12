@@ -35,6 +35,7 @@ cask "antigravity"
 cask "obsidian"
 cask "hammerspoon"
 cask "linearmouse"
+cask "betterdisplay"
 cask "localsend"
 
 # --- Optional (Uncomment or install only when needed) -------
