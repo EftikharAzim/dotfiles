@@ -116,7 +116,7 @@ You **never** need to memorize everything in this file at once. Whenever you for
 ### H. System Care & Troubleshooting
 | Goal | Command |
 | :--- | :--- |
-| Update **everything** (Homebrew, casks, GCC link, PCH, `uv` Python/tools, VS Code extensions, Vim plugins) | `mac-update` |
+| **One-stop post-update & weekly maintenance** (Homebrew, casks, GCC + SDK-aware PCH, `uv`, VS Code, Vim plugins, `monitor-watcher`, `softwareupdate`, and `mac-doctor`) | `mac-update` *(add `--clean` to also run cache cleanup)* |
 | Run read-only 20-point health check (great after any macOS update) | `mac-doctor` |
 | Check or clean developer caches safely (quarterly) | `~/.local/bin/mac-cleanup.sh` *(dry-run)* → add `--apply` to clean |
 | Keep Mac awake during a long download/build | `awake` *(`Ctrl+C` when done)* |

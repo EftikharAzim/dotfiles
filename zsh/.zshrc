@@ -261,7 +261,7 @@ mac-help() {
 [macOS]     Option + Window Drag         — Snap-tile window to screen edges/halves (plain drag crosses monitors smoothly)
 [macOS]     Cmd+Space -> Cmd+4           — Native macOS 27 Spotlight Clipboard History
 [macOS]     Cmd+Shift+4 / Cmd+Shift+5    — Area screenshot (-> ~/Pictures/Screenshots + bottom-right popup) / screen record
-[System]    mac-update                   — Update Homebrew, casks, g++-brew, PCH, uv Python/tools, VS Code & Vim plugins
+[System]    mac-update [--clean]         — One-stop update & health check (Brew, casks, GCC/PCH, uv, VS Code, Vim, monitor-watcher, softwareupdate, mac-doctor; --clean adds cache cleanup)
 [System]    mac-doctor                   — Read-only 20-check health audit after any macOS or tool update
 [System]    mac-cleanup.sh [--apply]     — Preview (dry-run) or safely clean developer/app caches
 [System]    awake / fix-dock             — Keep Mac awake during long tasks (awake) or restart stuck Dock/Apps (fix-dock)
@@ -317,8 +317,12 @@ cpp-pch() {
   fi
 
   mkdir -p "$pch_dir/bits"
-  "$gpp_bin" -std=c++20 -O2 -Wall -Wextra -Wshadow -x c++-header "$hdr" -o "$pch_dir/bits/stdc++.h.gch" && \
+  if "$gpp_bin" -std=c++20 -O2 -Wall -Wextra -Wshadow -x c++-header "$hdr" -o "$pch_dir/bits/stdc++.h.gch"; then
+    local sdk_ver
+    sdk_ver="$(xcrun --show-sdk-version 2>/dev/null || true)"
+    [ -n "$sdk_ver" ] && printf '%s\n' "$sdk_ver" > "$pch_dir/.sdk_version"
     echo "Precompiled <bits/stdc++.h> -> $pch_dir/bits/stdc++.h.gch"
+  fi
 }
 
 cpprun() {
@@ -345,22 +349,54 @@ cpprun() {
 }
 
 mac-update() {
+  local _do_clean=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --clean|-c) _do_clean=true ;;
+      -h|--help)
+        echo "Usage: mac-update [--clean]"
+        echo "  One-stop post-update & maintenance command:"
+        echo "    1. Homebrew formulae, casks (--greedy-latest) & cleanup"
+        echo "    2. Homebrew GCC symlink & SDK-aware C++20 <bits/stdc++.h> PCH"
+        echo "    3. uv Python & uv tools (ruff, basedpyright)"
+        echo "    4. VS Code extensions & Vim 9 packages (+ helptags)"
+        echo "    5. monitor-watcher peripheral sync (display & mouse apps)"
+        echo "    6. Pending macOS / Xcode CLT update check (softwareupdate -l)"
+        echo "    7. Full read-only health audit (mac-doctor)"
+        echo "  --clean   Also run ~/.local/bin/mac-cleanup.sh --apply"
+        return 0
+        ;;
+      *) echo "mac-update: unknown option '$1' (try: mac-update --help)" >&2; return 2 ;;
+    esac
+    shift
+  done
+
+  echo "==> [1/7] Homebrew formulae, casks & cleanup"
   brew update && brew upgrade && brew upgrade --cask --greedy-latest && brew cleanup
+
+  echo "==> [2/7] Homebrew GCC symlink & C++20 PCH"
   local _gpp_list=(/opt/homebrew/bin/g++-[0-9]*(Nn))
   if (( ${#_gpp_list} )); then
     mkdir -p "$HOME/.local/bin"
     ln -sfn "${_gpp_list[-1]}" "$HOME/.local/bin/g++-brew"
     local _pch_root="${XDG_CACHE_HOME:-$HOME/.cache}/cpprun/pch"
     if [ -d "$_pch_root" ]; then
-      local _cur_ver
+      local _cur_ver _pch_file _sdk_ver _sdk_stamp
       _cur_ver="$("${_gpp_list[-1]}" -dumpfullversion 2>/dev/null || "${_gpp_list[-1]}" -dumpversion)"
+      _pch_file="$_pch_root/$_cur_ver/bits/stdc++.h.gch"
+      _sdk_ver="$(xcrun --show-sdk-version 2>/dev/null || true)"
+      _sdk_stamp="$_pch_root/$_cur_ver/.sdk_version"
       local _old
       for _old in "$_pch_root"/*(N/); do
         [ "${_old:t}" = "$_cur_ver" ] || rm -rf "$_old"
       done
-      [ -f "$_pch_root/$_cur_ver/bits/stdc++.h.gch" ] || cpp-pch
+      if [ ! -f "$_pch_file" ] || { [ -n "$_sdk_ver" ] && [ "$(cat "$_sdk_stamp" 2>/dev/null || true)" != "$_sdk_ver" ]; }; then
+        cpp-pch
+      fi
     fi
   fi
+
+  echo "==> [3/7] Python (uv) & uv tools"
   if command -v uv >/dev/null 2>&1; then
     case "$(command -v uv)" in
       /opt/homebrew/*|/usr/local/*) ;;
@@ -369,6 +405,8 @@ mac-update() {
     uv python upgrade
     uv tool upgrade --all
   fi
+
+  echo "==> [4/7] VS Code extensions & Vim 9 packages"
   if command -v code >/dev/null 2>&1; then
     code --update-extensions
   fi
@@ -380,7 +418,22 @@ mac-update() {
     done
     command -v vim >/dev/null 2>&1 && vim --not-a-term -c 'silent! helptags ALL | qa!' >/dev/null 2>&1
   fi
-  echo "Check macOS updates: softwareupdate -l  |  Post-update health check: mac-doctor"
+
+  echo "==> [5/7] Peripheral lifecycle sync (monitor-watcher)"
+  if [ -x "$HOME/.local/bin/monitor-watcher" ]; then
+    "$HOME/.local/bin/monitor-watcher" --once >/dev/null 2>&1 || true
+  fi
+
+  if [ "$_do_clean" = true ] && [ -x "$HOME/.local/bin/mac-cleanup.sh" ]; then
+    echo "==> [5b/7] Safe cache cleanup (mac-cleanup.sh --apply)"
+    "$HOME/.local/bin/mac-cleanup.sh" --apply
+  fi
+
+  echo "==> [6/7] Pending macOS / Xcode CLT updates"
+  softwareupdate -l 2>&1 || true
+
+  echo "==> [7/7] Post-update health check (mac-doctor)"
+  "$HOME/dotfiles/install.sh" --doctor
 }
 
 # --- Plugins (syntax-highlighting MUST be sourced last) -----------------------

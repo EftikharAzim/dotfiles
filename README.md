@@ -5,7 +5,7 @@ Minimal, modern macOS developer setup tuned for an **8 GB MacBook Air M1**: no O
 ## Latest Stable Updates & Developer Mindset
 
 - **Unpinned Stable Toolchains:** Core Homebrew formulae (`node`, `gcc`, `uv`, `ripgrep`, `fd`, `fzf`, `bat`, `git-delta`, `starship`) track the latest stable releases cleanly without heavy version managers (`nvm`, `pyenv`, `conda`).
-- **One-Command System & App Updates (`mac-update`):** Upgrades all Homebrew formulae, GUI casks (`--greedy-latest`, including `antigravity-cli`), `uv` Python + `uv` tools, VS Code extensions (`code --update-extensions`), native Vim 9 packages, precompiled C++ `<bits/stdc++.h>` headers, and keeps `~/.local/bin/g++-brew` synced to the latest Homebrew GCC.
+- **One-Stop Maintenance & Post-Update Command (`mac-update`):** Upgrades all Homebrew formulae, GUI casks (`--greedy-latest`, including `antigravity-cli`), `uv` Python + `uv` tools, VS Code extensions (`code --update-extensions`), native Vim 9 packages, syncs `~/.local/bin/g++-brew` + rebuilds `<bits/stdc++.h>` PCH automatically whenever GCC or the macOS SDK updates, syncs `monitor-watcher`, checks `softwareupdate -l`, and finishes with `mac-doctor` (pass `--clean` to also run `mac-cleanup.sh --apply`).
 - **Automatic OS, Security & App Store Updates:** The `software_update` group in `scripts/macos-defaults.sh` enables `AutomaticDownload`, `CriticalUpdateInstall`, `ConfigDataInstall`, `AutomaticallyInstallMacOSUpdates`, Rapid Security Responses (`SplatEnabled`), and App Store `AutoUpdate`.
 - **Update-Proof Across macOS Upgrades:** `install.sh` and `scripts/macos-defaults.sh` detect `sw_vers` dynamically, apply defaults with best-effort resilience (warn-and-continue instead of crashing if Apple changes a key), point VS Code C++ at the stable `~/.local/bin/g++-brew` symlink, and provide `mac-doctor` (`install.sh --doctor`) to verify everything after any OS update.
 - **8 GB M1 Discipline:** Zero idle menu-bar bloat, `vim` as `$EDITOR` (VS Code only for `$VISUAL`), global `fsmonitor` disabled, and Electron/Xcode/build caches cleaned safely via `~/.local/bin/mac-cleanup.sh`.
@@ -165,9 +165,10 @@ git clone --recurse-submodules git@github.com:EftikharAzim/agent-skills.git ~/.a
 
 ## Ongoing Maintenance
 
-- **Update everything (Homebrew formulae, `--greedy-latest` casks, `g++-brew`, `uv` Python + tools, and VS Code extensions):**
+- **One-stop post-update & weekly maintenance (Homebrew, casks, GCC/PCH, `uv`, VS Code, Vim packages, `monitor-watcher`, `softwareupdate`, and `mac-doctor`):**
   ```bash
-  mac-update
+  mac-update           # standard update + full 20-point doctor check
+  mac-update --clean   # same + runs ~/.local/bin/mac-cleanup.sh --apply
   ```
 - **Verify health after any macOS update (strictly read-only):**
   ```bash
