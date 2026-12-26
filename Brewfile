@@ -27,6 +27,9 @@ brew "typescript-language-server"
 # Homebrew GCC/g++ (for C++ CP <bits/stdc++.h>)
 brew "gcc"
 
+# --- Local AI (CLI only; run on demand via `ollama serve`) --
+brew "ollama"
+
 # --- Essential Desktop Apps & Fonts -------------------------
 cask "font-jetbrains-mono-nerd-font"
 cask "ghostty"

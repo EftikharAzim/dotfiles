@@ -23,3 +23,11 @@ export npm_config_cache="$XDG_CACHE_HOME/npm"
 export npm_config_userconfig="$XDG_CONFIG_HOME/npm/npmrc"
 export GOPATH="$XDG_DATA_HOME/go"
 export GOMODCACHE="$XDG_CACHE_HOME/go/mod"
+
+# Local LLM (Ollama — 8 GB M1 Air safe defaults; run on demand via `ollama serve`)
+export OLLAMA_MODELS="$XDG_DATA_HOME/ollama/models"
+export OLLAMA_KEEP_ALIVE="2m"
+export OLLAMA_MAX_LOADED_MODELS="1"
+export OLLAMA_NUM_PARALLEL="1"
+export OLLAMA_FLASH_ATTENTION="1"
+export OLLAMA_KV_CACHE_TYPE="q8_0"
